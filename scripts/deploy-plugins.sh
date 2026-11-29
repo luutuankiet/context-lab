@@ -44,7 +44,8 @@ ids="$(claude plugin list --json </dev/null | sed -n "s/^ *\"id\": \"\(.*\)\",\$
 while IFS= read -r id; do
   [ -n "$id" ] || continue
   # Synced from the claude.ai account, no marketplace behind it: managed there.
-  case "$id" in *@synced) continue ;; esac
+  # Bundled inside the claude binary (id ends in @builtin): updated with claude itself.
+  case "$id" in *@synced|*@builtin) continue ;; esac
   claude plugin update "$id" </dev/null || { echo "FAILED plugin: $id"; rc=1; }
 done <<IDS
 $ids
