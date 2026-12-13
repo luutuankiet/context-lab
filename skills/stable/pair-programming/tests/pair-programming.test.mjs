@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,7 +51,11 @@ test('turning on outside a git repo says so', () => {
 });
 
 test('turning on, plugin-qualified command', () => {
-  assert.match(prompt('/skills-utils:pair-programming on'), /pair-programming is on .*branch main/);
+  const on = prompt('/skills-utils:pair-programming on');
+  assert.match(on, /pair-programming is on .*branch main/);
+  assert.match(on, /Language servers for this repo/);
+  assert.match(on, /- Python \(2 files\): `ty`, (found\. Start|not found\. Install `uv tool install ty`)/);
+  assert.match(on, /: pair-programming lsp ty server/);
 });
 
 test('a user edit and a new file arrive as a diff labelled the user', () => {
@@ -133,19 +137,70 @@ const sessions = () => join(config, 'pair-programming', 'sessions');
 const ledger = () => join(config, 'pair-programming', 'ledger.jsonl');
 const ledgerLines = () => { try { return readFileSync(ledger(), 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } };
 
-test('closing the session deletes its state, without turning it off first', () => {
+// ---------- resume ----------
+
+// A continued session can get a new id; its transcript names the old one, as
+// in a real `claude -c` transcript: copied rows and the compact summary's path.
+const PARENT = '11111111-2222-3333-4444-555555555555';
+const CHILD = '66666666-7777-8888-9999-000000000000';
+const transcript = (name, parent) => {
+  const p = join(config, `${name}.jsonl`);
+  writeFileSync(p, [
+    JSON.stringify({ type: 'system', subtype: 'compact_boundary', sessionId: name }),
+    JSON.stringify({ type: 'user', message: `read the full transcript at: /x/projects/r/${parent}.jsonl` }),
+    `{"type":"user","session_id":"${parent}","cwd":"${repo}"}`,
+  ].join('\n') + '\n');
+  return p;
+};
+
+test('closing the session keeps its state; resuming it reports what changed while it was closed', () => {
   assert.ok(existsSync(join(sessions(), 's1.json')));
   fire('SessionEnd', { reason: 'prompt_input_exit' });
-  assert.ok(!existsSync(join(sessions(), 's1.json')));
+  assert.ok(existsSync(join(sessions(), 's1.json')), 'state survives the close');
   edit('lib.py', 'x = 5', 'x = 6');
-  assert.equal(prompt('next'), '', 'a resumed session starts off');
+  assert.match(fire('SessionStart', { source: 'resume' }), /pair-programming resumed for .*branch other/);
+  const out = prompt('next');
+  assert.match(out, /### changed by the user/);
+  assert.match(out, /-x = 5\n\+x = 6/);
+});
+
+test('a continued session with a new id inherits the state its transcript names', () => {
+  assert.match(fire('UserPromptSubmit', { session_id: PARENT, prompt: '/pair-programming on' }), /is on/);
+  fire('SessionEnd', { session_id: PARENT, reason: 'other' });
+  edit('lib.py', 'x = 6', 'x = 7');
+  const out = fire('SessionStart', { session_id: CHILD, source: 'resume', transcript_path: transcript(CHILD, PARENT) });
+  assert.match(out, /resumed for .*carried over from session 11111111/);
+  assert.match(fire('UserPromptSubmit', { session_id: CHILD, prompt: 'next' }), /-x = 6\n\+x = 7/);
+});
+
+test('turning off in the continued session is not undone by its parent', () => {
+  assert.match(fire('UserPromptSubmit', { session_id: CHILD, prompt: '/pair-programming off' }), /is off/);
+  assert.equal(fire('SessionStart', { session_id: CHILD, source: 'resume', transcript_path: transcript(CHILD, PARENT) }), '');
+  edit('lib.py', 'x = 7', 'x = 8');
+  assert.equal(fire('UserPromptSubmit', { session_id: CHILD, prompt: 'next', transcript_path: transcript(CHILD, PARENT) }), '');
+});
+
+test('a session named in the transcript but on another repo is not a parent', () => {
+  const other = mkdtempSync(join(tmpdir(), 'pp-other-'));
+  execSync('git init -q', { cwd: other });
+  const id = 'aaaaaaaa-0000-0000-0000-000000000001';
+  assert.equal(fire('SessionStart', { session_id: id, cwd: other, source: 'resume', transcript_path: transcript(id, PARENT) }), '');
+  rmSync(other, { recursive: true, force: true });
+});
+
+test('if the transcript is not written yet at start, the first prompt finds the parent', () => {
+  const id = 'bbbbbbbb-0000-0000-0000-000000000002';
+  assert.equal(fire('SessionStart', { session_id: id, source: 'resume', transcript_path: join(config, 'none.jsonl') }), '');
+  const out = fire('UserPromptSubmit', { session_id: id, prompt: 'next', transcript_path: transcript(id, PARENT) });
+  assert.match(out, /resumed for .*carried over from session 11111111/);
+  assert.match(out, /-x = 6\n\+x = 8/, 'from where the parent last reported');
 });
 
 test('a crashed session older than a day stops subagent logging', () => {
   prompt('/pair-programming on');
-  const f = join(sessions(), 's1.json');
+  const files = readdirSync(sessions()).map((f) => join(sessions(), f)); // every session, closed ones too
   const old = new Date(Date.now() - 2 * 864e5);
-  utimesSync(f, old, old);
+  for (const f of files) utimesSync(f, old, old);
   const before = ledgerLines();
   fire('PostToolUse', { ...sub, tool_name: 'Edit', tool_input: { file_path: file('lib.py') } });
   assert.equal(ledgerLines(), before, 'nothing logged while nobody is listening');

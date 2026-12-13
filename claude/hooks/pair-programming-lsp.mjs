@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Pair programming's language-server helper. The pair-programming hook starts
-// one per session, detached, when the agent runs `: pair-programming lsp <cmd>`.
+// one per language server, detached, when the agent runs `: pair-programming lsp <cmd>`.
 // It runs <cmd> (a language server such as `ty server`) over stdio, tells it
 // about every file the hook says changed, and writes the type errors the server
 // reports to a state file the hook reads. The hook decides what is new.
@@ -11,7 +11,7 @@
 //   <dir>/state.json    out: {pid, cmd, ready, error, diags: {"<abs>": [...]}}
 //   <dir>/server.log    the server's stderr, for when it will not start
 //
-// It exits, stopping the server, on SIGTERM, when its session's state file is
+// It exits, stopping the server, on SIGTERM, when <dir> is removed, when its session is turned off or its state file is
 // gone (the session ended or pair programming was turned off), or when the
 // server exits.
 
@@ -39,6 +39,9 @@ const LANG = {
   go: 'go', rs: 'rust', rb: 'ruby', java: 'java', kt: 'kotlin', c: 'c', h: 'c', cpp: 'cpp',
   hpp: 'cpp', cs: 'csharp', php: 'php', lua: 'lua', sh: 'shellscript', bash: 'shellscript',
   json: 'json', yaml: 'yaml', yml: 'yaml', toml: 'toml', sql: 'sql', vue: 'vue', svelte: 'svelte',
+  jsonc: 'jsonc', dockerfile: 'dockerfile', tf: 'terraform', tfvars: 'terraform-vars', html: 'html',
+  htm: 'html', css: 'css', scss: 'scss', less: 'less', pl: 'perl', pm: 'perl', t: 'perl', psgi: 'perl',
+  phtml: 'php', cc: 'cpp', cxx: 'cpp', hh: 'cpp', m: 'objective-c', mm: 'objective-cpp', cu: 'cuda-cpp',
 };
 
 const state = { pid: process.pid, cmd: cmd.join(' '), root, ready: false, error: '', started: Date.now(), diags: {} };
@@ -154,10 +157,16 @@ const folder = { uri: pathToFileURL(root).href, name: basename(root) };
 const open = new Map(); // abs path -> version
 let pullCapable = false;
 
+// By extension or by whole file name, so `Dockerfile` and `go.mod` match too.
 function wanted(path) {
-  const ext = extname(path).slice(1);
-  return exts ? exts.has(ext) : true;
+  return exts ? exts.has(extname(path).slice(1)) || exts.has(basename(path)) : true;
 }
+const languageOf = (path) => {
+  const base = basename(path);
+  if (/^(Dockerfile|Containerfile)$/.test(base)) return 'dockerfile';
+  if (base === 'go.mod') return 'go.mod';
+  return LANG[extname(base).slice(1)] || 'plaintext';
+};
 
 function touch(path) {
   if (!wanted(path)) return;
@@ -173,7 +182,7 @@ function touch(path) {
   if (!open.has(path)) {
     if (open.size >= MAX_OPEN) return;
     open.set(path, 1);
-    const languageId = LANG[extname(path).slice(1)] || 'plaintext';
+    const languageId = languageOf(path);
     notify('textDocument/didOpen', { textDocument: { uri, languageId, version: 1, text } });
   } else {
     const version = open.get(path) + 1;
@@ -269,7 +278,10 @@ writeState(true);
   setInterval(() => {
     drainQueue();
   }, 150);
-  setInterval(() => { // the session ended or pair programming was turned off
-    if (sessionFile && !existsSync(sessionFile)) stop(0);
+  setInterval(() => { // the session ended or this server was stopped (the hook removes <dir>)
+    if (!existsSync(dir) || (sessionFile && !existsSync(sessionFile))) stop(0);
+    else if (sessionFile && existsSync(sessionFile)) { // turned off leaves {off: true}
+      try { if (JSON.parse(readFileSync(sessionFile, 'utf8')).off) stop(0); } catch { /* mid-write */ }
+    }
   }, 2000);
 })();
