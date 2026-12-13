@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+#
+# Is pair programming on for this session? One short segment on the right of
+# the primary line:
+#
+#   ⇄pair      green  on, and the session is standing inside its repository
+#   ⇄pair·off  dim    off, never turned on, or turned off
+#   ⇄pair·?    amber  on, but the session is outside its repository, or one of
+#                     its language-server helpers is dead
+#
+# A statusline contributor, discovered by the dispatcher because it lives in
+# `statusline.d/` with the executable bit. It reads the state file the
+# pair-programming hook keeps per session id; no git, no network, three
+# processes at most, because it runs on every render.
+#
+# Numbered in the `20`-`79` ordinary range. Written for bash 3.2.
+
+set -u
+
+input=$(cat)
+
+IFS="$(printf '\t')" read -r sid cwd <<EOF
+$(printf '%s' "$input" | jq -r '[(.session_id // ""), (.workspace.current_dir // .cwd // "")] | @tsv' 2>/dev/null)
+EOF
+: "${sid:=}" "${cwd:=}"
+
+RST=$'\033[0m'
+DIM=$'\033[2m'
+GREEN=$'\033[32m'
+AMBER=$'\033[38;5;214m'
+
+state="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/pair-programming"
+file="$state/sessions/$sid.json"
+
+off() { printf '  %s⇄pair·off%s' "$DIM" "$RST"; exit 0; }
+
+# The hook names the file after the session id with anything outside
+# [A-Za-z0-9_.-] replaced; an id like that never reaches this far in practice.
+case "$sid" in ''|*[!A-Za-z0-9_.-]*) off ;; esac
+[ -f "$file" ] || off
+
+# One `jq` for the state: off marker, repository root, and the language-server
+# keys (a single "." for the older one-server shape, whose helper sat directly
+# in the session's folder).
+IFS="$(printf '\t')" read -r is_off root keys <<EOF
+$(jq -r '[(.off // false), (.root // ""),
+          ((.lsp // {}) | if (.cmd | type) == "string" then "." else (keys | join(" ")) end)
+         ] | @tsv' "$file" 2>/dev/null)
+EOF
+: "${is_off:=true}" "${root:=}" "${keys:=}"
+[ "$is_off" = "false" ] && [ -n "$root" ] || off
+
+ok=1
+case "$cwd" in "$root"|"$root"/*) ;; *) ok=0 ;; esac
+
+# Every configured helper must have a state file and a live pid. One `jq` for
+# all of them; a helper that recorded an error counts as dead.
+if [ "$ok" -eq 1 ] && [ -n "$keys" ]; then
+  files=""
+  for k in $keys; do
+    f="$state/lsp/$sid/$k/state.json"
+    if [ -f "$f" ]; then files="$files $f"; else ok=0; fi
+  done
+  if [ "$ok" -eq 1 ]; then
+    # shellcheck disable=SC2086  # word splitting is the point: one path per key
+    for pid in $(jq -r 'if (.error // "") != "" then 0 else (.pid // 0) end' $files 2>/dev/null); do
+      if [ "$pid" -le 0 ] 2>/dev/null || ! kill -0 "$pid" 2>/dev/null; then ok=0; fi
+    done
+  fi
+fi
+
+if [ "$ok" -eq 1 ]; then printf '  %s⇄pair%s' "$GREEN" "$RST"
+else printf '  %s⇄pair·?%s' "$AMBER" "$RST"; fi

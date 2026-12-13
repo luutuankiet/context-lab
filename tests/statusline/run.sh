@@ -271,5 +271,39 @@ NOCWD='{"model":{"display_name":"Claude Opus 5"},"workspace":{},
   "context_window":{"context_window_size":200000,"used_percentage":8}}'
 is "one row, not two" "$(printf '%s\n' "$(plain "$(context "$NOCWD")")" | wc -l | tr -d ' ')" "1"
 
+printf '\n== pair programming: on, off, or on but something is wrong ==\n'
+# The segment reads the state file the pair-programming hook keeps per session
+# id, under a throwaway config directory. A live pid is this shell's own; a dead
+# one is a background job that has already been waited for.
+PP="$REPO/statusline.d/50-pair-programming"
+if [ -x "$PP" ]; then pass "50-pair-programming is executable"; else fail "50-pair-programming is executable"; fi
+PPCFG=$(mktemp -d)
+mkdir -p "$PPCFG/pair-programming/sessions" "$PPCFG/pair-programming/lsp/ps/ty"
+pp() { # pp <cwd> -> the segment, colour stripped
+  printf '{"session_id":"ps","workspace":{"current_dir":"%s"}}' "$1" \
+    | CLAUDE_CONFIG_DIR="$PPCFG" bash "$PP" 2>/dev/null
+}
+ppstate() { printf '%s' "$1" > "$PPCFG/pair-programming/sessions/ps.json"; }
+sleep 0 & DEAD=$!; wait "$DEAD"
+
+is "no state file: off" "$(plain "$(pp /repo)")" "  ⇄pair·off"
+has "off is dim" "$(pp /repo)" $'\033[2m'
+ppstate '{"off":true}'
+is "turned off: off" "$(plain "$(pp /repo)")" "  ⇄pair·off"
+ppstate '{"root":"/repo"}'
+is "on, inside its repo" "$(plain "$(pp /repo/src)")" "  ⇄pair"
+has "on is green" "$(pp /repo)" $'\033[32m'
+is "on, but standing in another repo" "$(plain "$(pp /elsewhere)")" "  ⇄pair·?"
+is "a sibling with the same prefix is another repo" "$(plain "$(pp /repo2)")" "  ⇄pair·?"
+ppstate '{"root":"/repo","lsp":{"ty":{"cmd":"ty server","exts":"py"}}}'
+printf '{"pid":%s}' "$$" > "$PPCFG/pair-programming/lsp/ps/ty/state.json"
+is "on, language server helper alive" "$(plain "$(pp /repo)")" "  ⇄pair"
+printf '{"pid":%s}' "$DEAD" > "$PPCFG/pair-programming/lsp/ps/ty/state.json"
+is "on, language server helper dead" "$(plain "$(pp /repo)")" "  ⇄pair·?"
+has "and that is amber" "$(pp /repo)" $'\033[38;5;214m'
+rm -f "$PPCFG/pair-programming/lsp/ps/ty/state.json"
+is "on, helper folder gone (session closed, not yet resumed)" "$(plain "$(pp /repo)")" "  ⇄pair·?"
+rm -rf "$PPCFG"
+
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]
