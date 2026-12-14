@@ -121,7 +121,9 @@ server has died. For amber, restart the server with its start line.
 ## Limits worth knowing
 
 - Only the git repository the session was in when it was turned on, and only
-  files git would see: gitignored files are not tracked.
+  files git would see: gitignored files are not tracked, and neither is
+  anything inside a `teaching-exercises/` folder (practice exercises, their
+  grader and chat runs).
 - An edit the user saves while one of your own `Write`, `Edit` or `Bash` calls
   is running is absorbed with your edit and not reported.
 - A subagent working in its own worktree edits another folder, so its changes

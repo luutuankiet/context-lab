@@ -46,7 +46,12 @@ const STATE = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 
 const SESSIONS = join(STATE, 'sessions');
 const LEDGER = join(STATE, 'ledger.jsonl');
 const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
-const GIT_MOVES = /\bgit\s+(?:-C\s+\S+\s+)?(checkout|switch|pull|rebase|reset|merge|commit|cherry-pick|revert|stash)\b/;
+// Exercise folders (the teach-ide skill) are the user's practice, the grader's
+// runs and chat agents' scratch work: none of it is news for the main agent.
+const SKIP_DIR = 'teaching-exercises';
+const SKIP_PATHSPEC = `:(exclude,glob)**/${SKIP_DIR}/**`;
+const skipped = (rel) => rel.split('/').includes(SKIP_DIR);
+const GIT_MOVES =/\bgit\s+(?:-C\s+\S+\s+)?(checkout|switch|pull|rebase|reset|merge|commit|cherry-pick|revert|stash)\b/;
 // The typed command (plugin-qualified or not), or the fallback the skill tells
 // the agent to run when the prompt hook did not answer.
 const COMMAND = /^\s*\/(?:[\w.-]+:)?pair-programming\b\s*(on|off)?/i;
@@ -115,7 +120,7 @@ function snapshotTree(root, indexPath) {
   }
   try {
     const env = { GIT_INDEX_FILE: idx };
-    git(root, ['add', '-A'], env);
+    git(root, ['add', '-A', '--', '.', SKIP_PATHSPEC], env);
     return git(root, ['write-tree'], env).trim();
   } finally { rmSync(idx, { force: true }); }
 }
@@ -665,7 +670,7 @@ function handle(ev) {
     const path0 = input.file_path || input.notebook_path;
     if (EDIT_TOOLS.has(tool) && path0) {
       const s = loadSession(sid);
-      if (s && s.lsp && path0.startsWith(s.root + '/')) enqueue(sid, s, [relative(s.root, path0)]);
+      if (s && s.lsp && path0.startsWith(s.root + '/') && !skipped(relative(s.root, path0))) enqueue(sid, s, [relative(s.root, path0)]);
     }
     try { if (statSync(LEDGER).size > LEDGER_MAX) pruneLedger(); } catch { /* no ledger yet */ }
     const agent = ev.agent_type || ev.agent_id;

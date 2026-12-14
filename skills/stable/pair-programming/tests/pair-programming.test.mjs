@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -94,6 +94,19 @@ test('the user and a subagent in the same file is labelled mixed', () => {
 test('gitignored files are not tracked', () => {
   writeFileSync(file('tmp/scratch.txt'), 'secret\n');
   assert.equal(prompt('next'), '');
+});
+
+test('changes inside a teaching-exercises folder are not reported', () => {
+  mkdirSync(file('teaching-exercises/pydantic/01-loud-typo/.grade'), { recursive: true });
+  writeFileSync(file('teaching-exercises/pydantic/01-loud-typo/ex.py'), 'x = 1\n');
+  writeFileSync(file('teaching-exercises/pydantic/01-loud-typo/.grade/attempts.jsonl'), '{}\n');
+  mkdirSync(file('docs/teaching-exercises/sql'), { recursive: true });
+  writeFileSync(file('docs/teaching-exercises/sql/ex.sql'), 'select 1\n');
+  assert.equal(prompt('next'), '');
+  edit('lib.py', 'x = 4', 'x = 5');
+  const out = prompt('next');
+  assert.match(out, /lib\.py/);
+  assert.doesNotMatch(out, /teaching-exercises/);
 });
 
 test('a commit is one summary line with no diff', () => {
