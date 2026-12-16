@@ -4,4 +4,4 @@
 # type-errors.test.mjs also runs the language-server helper against a fake server.
 set -euo pipefail
 cd "$(dirname "$0")"
-exec node --test pair-programming.test.mjs type-errors.test.mjs
+exec node --test pair-programming.test.mjs type-errors.test.mjs watch.test.mjs

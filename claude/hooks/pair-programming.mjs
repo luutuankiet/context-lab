@@ -29,16 +29,21 @@
 // is never touched. HEAD is stored with it, so a branch switch, pull or commit
 // is reported as one summary line, not as a diff of every file it touched.
 //
+// Watch mode, an explicit opt-in for one folder that is otherwise ignored (an
+// exercise under teaching-exercises/): `on --watch <folder>`, or a launcher
+// that sets PAIR_PROGRAMMING_WATCH=<absolute folder> on the claude process. See
+// "watch mode" below.
+//
 // Any failure prints nothing and exits 0: a nudge must never break a session.
 
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  appendFileSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync,
-  readFileSync, readSync, rmSync, statSync, utimesSync, writeFileSync,
+  accessSync, appendFileSync, closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, openSync,
+  readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, extname, join, relative } from 'node:path';
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const MAX_LINES = 200;
@@ -56,6 +61,9 @@ const GIT_MOVES =/\bgit\s+(?:-C\s+\S+\s+)?(checkout|switch|pull|rebase|reset|mer
 // the agent to run when the prompt hook did not answer.
 const COMMAND = /^\s*\/(?:[\w.-]+:)?pair-programming\b\s*(on|off)?/i;
 const MARKER = /^\s*:\s*pair-programming\s+(on|off)\s*$/;
+// `on --watch <folder>`: the folder is the rest of the line. `on` is optional in the typed command.
+const COMMAND_WATCH = /^\s*\/(?:[\w.-]+:)?pair-programming\s+(?:on\s+)?--watch(?:[ \t=]+([^\r\n]*))?(?:[\r\n]|$)/i;
+const MARKER_WATCH = /^\s*:\s*pair-programming\s+on\s+--watch(?:[ \t=]+([^\r\n]*))?\s*$/;
 const LSP_MARKER = /^\s*:\s*pair-programming\s+lsp\s+(.+?)\s*$/;
 const LSP_HELPER = join(dirname(fileURLToPath(import.meta.url)), 'pair-programming-lsp.mjs');
 const LSP_MAX = 20; // error lines per note
@@ -94,11 +102,11 @@ const LSP_EXTS = {
 
 // ---------- git ----------
 
-function git(cwd, args, env) {
+function git(cwd, args, env, input) {
   const r = spawnSync('git', args, {
     cwd, encoding: 'utf8', timeout: 8000, maxBuffer: 32 << 20,
     env: env ? { ...process.env, ...env } : process.env,
-    stdio: ['ignore', 'pipe', 'ignore'],
+    input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
   });
   if (r.error || r.status !== 0) throw new Error(`git ${args[0]} failed`);
   return r.stdout;
@@ -126,6 +134,7 @@ function snapshotTree(root, indexPath) {
 }
 
 function snapshot(s) {
+  if (s.watch) return { tree: watchTree(s), head: '', ref: '' };
   return {
     tree: snapshotTree(s.root, s.index),
     head: tryGit(s.root, ['rev-parse', '--verify', '-q', 'HEAD']),
@@ -146,6 +155,8 @@ const sessionFile = (sid) => join(SESSIONS, `${sid}.json`);
 const loadSession = (sid) => {
   try { const s = JSON.parse(readFileSync(sessionFile(sid), 'utf8')); return s && !s.off && s.root ? s : null; } catch { return null; }
 };
+/** The state as saved, off markers included. */
+const rawSession = (sid) => readJson(sessionFile(sid));
 const saveSession = (sid, s) => writeFileSync(sessionFile(sid), JSON.stringify(s));
 
 // Garbage collection. State files outlive their session on purpose, so a
@@ -183,6 +194,12 @@ function prune() {
       if (!existsSync(sessionFile(f))) rmSync(join(STATE, 'lsp', f), { recursive: true, force: true });
     }
   } catch { /* no helpers yet */ }
+  try { // snapshots of watch sessions that are gone; a new one exists briefly before its state file
+    for (const f of readdirSync(WATCHES)) {
+      const p = join(WATCHES, f);
+      if (!existsSync(sessionFile(f)) && now - statSync(p).mtimeMs > 3600e3) rmSync(p, { recursive: true, force: true });
+    }
+  } catch { /* nothing watched yet */ }
   pruneLedger(now);
 }
 
@@ -199,6 +216,7 @@ function turnOn(sid, cwd) {
   if (!root) return `pair-programming: not turned on. ${cwd} is not inside a git repository; cd into one and run it again.`;
   mkdirSync(SESSIONS, { recursive: true });
   stopLsp(sid, null); // turning on again starts clean
+  rmSync(watchDir(sid), { recursive: true, force: true });
   prune();
   const index = git(root, ['rev-parse', '--path-format=absolute', '--git-path', 'index']).trim();
   const s = { root, index, since: Date.now() };
@@ -213,15 +231,17 @@ function turnOn(sid, cwd) {
 function turnOff(sid) {
   stopLsp(sid, null);
   mkdirSync(SESSIONS, { recursive: true });
-  saveSession(sid, { off: true, since: Date.now() });
+  const was = rawSession(sid);
+  // The folder is kept so a continued session can tell this "off" is about it.
+  saveSession(sid, { off: true, since: Date.now(), ...(was?.watch ? { watch: true, root: was.root } : {}) });
+  rmSync(watchDir(sid), { recursive: true, force: true });
   return 'pair-programming is off for this session. Changes are no longer reported.';
 }
 
+const USER_BINS = [join(homedir(), '.local', 'bin'), join(homedir(), 'go', 'bin'), join(homedir(), '.cargo', 'bin')];
 /** Is this binary on PATH, or in a per-user bin folder an install may not have added to PATH? No subprocess. */
 function onPath(bin) {
-  const dirs = [...(process.env.PATH || '').split(':'),
-    join(homedir(), '.local', 'bin'), join(homedir(), 'go', 'bin'), join(homedir(), '.cargo', 'bin')];
-  return dirs.some((d) => d && existsSync(join(d, bin)));
+  return [...(process.env.PATH || '').split(':'), ...USER_BINS].some((d) => d && existsSync(join(d, bin)));
 }
 
 /** The repo's languages, by tracked-file count, as rows of SERVERS with a `count`. */
@@ -230,10 +250,14 @@ function detectServers(root) {
     cwd: root, encoding: 'utf8', timeout: 5000, maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'],
   });
   if (r.error || r.status !== 0) return [];
+  return countLanguages(r.stdout.split('\0', 200000));
+}
+
+function countLanguages(files) {
   const byName = new Map();
   SERVERS.forEach((row, i) => { for (const x of row[4].split(',')) byName.set(x, i); });
   const counts = new Array(SERVERS.length).fill(0);
-  for (const f of r.stdout.split('\0', 200000)) {
+  for (const f of files) {
     const base = basename(f);
     const i = byName.get(base) ?? byName.get(extname(base).slice(1));
     if (i !== undefined) counts[i]++;
@@ -241,12 +265,14 @@ function detectServers(root) {
   return SERVERS.map((row, i) => ({ row, count: counts[i] })).filter((x) => x.count).sort((a, b) => b.count - a.count);
 }
 
+const startLine = (bin, start, root) => (bin === 'jdtls' ? `jdtls -data ${join(homedir(), '.cache', 'jdtls', basename(root))}` : start);
+
 /** The "start these language servers" part of the on note. */
 function serverNote(root) {
   const found = detectServers(root);
   if (!found.length) return '';
   const lines = found.map(({ row: [lang, bin, start0, install], count }) => {
-    const start = bin === 'jdtls' ? `jdtls -data ${join(homedir(), '.cache', 'jdtls', basename(root))}` : start0;
+    const start = startLine(bin, start0, root);
     const head = `- ${lang} (${count} file${count === 1 ? '' : 's'}): \`${bin}\``;
     const run = `\`: pair-programming lsp ${start}\``;
     if (onPath(bin)) return `${head}, found. Start ${run}`;
@@ -258,6 +284,191 @@ function serverNote(root) {
     'if `command -v <binary>` finds nothing, install it for this user (never with sudo), then run its ' +
     'start line as its own shell command. If an install fails, skip that server and say so in one line.\n' +
     lines.join('\n');
+}
+
+// ---------- watch mode ----------
+//
+// One folder, chosen by the user, is the whole scope. Snapshots go to a private
+// git folder in STATE/watch/<sid>, never to the user's repository, so a
+// gitignored folder or one outside any repository works too. Because ignore
+// files do not apply, hidden() decides what must never be read or reported.
+
+const WATCH_VAR = 'PAIR_PROGRAMMING_WATCH';
+const WATCHES = join(STATE, 'watch');
+const watchDir = (sid) => join(WATCHES, sid);
+const WATCH_MAX_FILES = 5000;
+const WATCH_MAX_BYTES = 1 << 20; // a bigger file is left out of the diffs
+const HIDDEN = new Set(['.git', '.grade', '.venv', 'venv', 'node_modules', '__pycache__', '.mypy_cache',
+  '.pytest_cache', '.ruff_cache', '.ipynb_checkpoints', '.ds_store']);
+/** Grader files and answers, secrets, and folders that tools fill. */
+const hidden = (rel) => rel.split('/').some((part) => {
+  const p = part.toLowerCase();
+  return HIDDEN.has(p) || /^\.?solution/.test(p) || /^\.env(\.|$)/.test(p) || /(\.sw[a-p]|~)$/.test(p);
+});
+const ignoredPath = (s, rel) => (s.watch ? rel.startsWith('..') || hidden(rel) : skipped(rel));
+const inside = (path, root) => Boolean(path) && (path === root || path.startsWith(root === '/' ? '/' : `${root}/`));
+const realDir = (p) => { try { const r = realpathSync(p); return statSync(r).isDirectory() ? r : ''; } catch { return ''; } };
+
+const TUTOR_SHORT = 'This is the learner\'s exercise: tutor, do not hand over the solution.';
+const TUTOR = 'The user is practising in this folder and you are their tutor. Respond to what they changed: ' +
+  'ask what they expect to happen, point at the line worth a second look, give the smallest useful hint. ' +
+  'Do not volunteer the solution, and do not edit the exercise for them, unless they ask. ' +
+  'Do not open or quote `.grade/` or any solution file.';
+
+/** Run git for this session: on the private snapshot repository in watch mode, else on the user's. */
+function gitFor(s, args, env, input) {
+  if (!s.watch) return git(s.root, args, env, input);
+  const clean = Object.fromEntries(Object.keys(process.env).filter((k) => k.startsWith('GIT_')).map((k) => [k, undefined]));
+  return git(s.root, args, {
+    ...clean, GIT_DIR: s.gitDir, GIT_WORK_TREE: s.root, GIT_LITERAL_PATHSPECS: '1',
+    GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...env,
+  }, input);
+}
+
+/** Every file to watch, and those held at their last snapshot: too big, unreadable or not a plain file. */
+function watchFiles(root) {
+  const files = [];
+  const held = [];
+  const visit = (dir) => {
+    let entries = [];
+    try { entries = readdirSync(join(root, dir), { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const rel = dir ? `${dir}/${e.name}` : e.name;
+      if (hidden(rel)) continue;
+      if (e.isDirectory()) { visit(rel); continue; }
+      let ok = false;
+      try { accessSync(join(root, rel), constants.R_OK); ok = e.isFile() && statSync(join(root, rel)).size <= WATCH_MAX_BYTES; } catch { /* held */ }
+      (ok ? files : held).push(rel);
+      if (files.length > WATCH_MAX_FILES) throw new Error(`more than ${WATCH_MAX_FILES} files`);
+    }
+  };
+  visit('');
+  return { files, held };
+}
+
+/** Tree id of the watched files. Not `git add`: that stops at nested repositories and obeys ignore files. */
+function watchTree(s) {
+  const idx = join(s.gitDir, `pp-index.${process.pid}`);
+  if (existsSync(s.index)) { // keep the mtime, for the reason given in snapshotTree
+    copyFileSync(s.index, idx);
+    const st = statSync(s.index);
+    utimesSync(idx, st.atime, st.mtime);
+  }
+  try {
+    const env = { GIT_INDEX_FILE: idx };
+    const { files, held } = watchFiles(s.root);
+    const present = new Set([...files, ...held]);
+    const gone = gitFor(s, ['ls-files', '-z'], env).split('\0').filter((p) => p && !present.has(p));
+    const list = (paths) => paths.join('\0') + '\0';
+    if (gone.length) gitFor(s, ['update-index', '--force-remove', '-z', '--stdin'], env, list(gone));
+    if (files.length) gitFor(s, ['update-index', '--add', '--remove', '--replace', '-z', '--stdin'], env, list(files));
+    const tree = gitFor(s, ['write-tree'], env).trim();
+    if (existsSync(idx)) renameSync(idx, s.index);
+    return tree;
+  } finally { rmSync(idx, { force: true }); }
+}
+
+/** {root} for a folder that may be watched, else {why}. */
+function checkFolder(path) {
+  if (!isAbsolute(path)) return { why: `\`${path}\` is not an absolute path` };
+  if (!existsSync(path)) return { why: `\`${path}\` does not exist` };
+  const root = realDir(path);
+  if (!root) return { why: `\`${path}\` is not a folder` };
+  if (root === '/') return { why: 'the whole filesystem is too wide to watch' };
+  if (inside(realDir(homedir()), root)) return { why: `\`${path}\` is or holds the home folder, which is too wide to watch` };
+  const state = realDir(STATE) || STATE;
+  if (inside(state, root) || inside(root, state)) return { why: `\`${path}\` holds pair programming's own state` };
+  if (root.split('/').some((p) => p.toLowerCase() === '.grade')) return { why: `\`${path}\` is a grader folder` };
+  try { watchFiles(root); } catch (e) { return { why: `\`${path}\` has ${e.message}; pick a smaller folder` }; }
+  return { root };
+}
+
+/** `on --watch <folder>`, typed or run as the shell fallback: quotes, `\ ` and ~ are understood, relative is from cwd. */
+function watchByHand(sid, arg, cwd) {
+  let path = (arg || '').trim();
+  const quoted = /^(["'])(.*)\1$/.exec(path);
+  path = quoted ? quoted[2] : path.replace(/\\(.)/g, '$1');
+  if (!path) return 'pair-programming: not turned on. `--watch` needs a folder: `/pair-programming on --watch <folder>`.';
+  path = path.replace(/^~(?=\/|$)/, homedir());
+  const { root, why } = checkFolder(resolve(cwd, path));
+  return why ? `pair-programming: not turned on, ${why}.` : turnOnWatch(sid, root);
+}
+
+function turnOnWatch(sid, root) {
+  stopLsp(sid, null);
+  prune();
+  const gitDir = watchDir(sid);
+  rmSync(gitDir, { recursive: true, force: true });
+  mkdirSync(SESSIONS, { recursive: true });
+  mkdirSync(gitDir, { recursive: true, mode: 0o700 }); // it holds copies of the user's files
+  const s = { root, watch: true, gitDir, index: join(gitDir, 'pp-index'), since: Date.now() };
+  gitFor(s, ['init', '-q', '--template=']);
+  Object.assign(s, snapshot(s));
+  saveSession(sid, s); // before the helpers start: they stop when it is missing or off
+  return `pair-programming is on for ${root} (this folder only). ` +
+    'From now on, edits the user makes there and edits your subagents make reach you as diffs, labelled by who made them, ' +
+    'gitignored files included. Grader files, solutions, `.env` files and files over 1 MB are left out. ' +
+    `Your own edits are never reported back. It stays on when this session is closed and resumed.\n\n${TUTOR}` + startInstalled(sid, s);
+}
+
+/** Start the language servers that are installed; only name the others. */
+function startInstalled(sid, s) {
+  const { files } = watchFiles(s.root);
+  const found = countLanguages(files);
+  if (!found.length) return '';
+  const entries = found.filter(({ row }) => onPath(row[1]))
+    .map(({ row }) => [row[1], { cmd: startLine(row[1], row[2], s.root), exts: row[4] }]);
+  const lines = [];
+  for (const r of spawnHelpers(sid, s, entries)) {
+    if (r.ok) {
+      s.lsp = { ...lspServers(s), [r.key]: r.srv };
+      s.lspSeen = s.lspSeen || [];
+      enqueue(sid, s, files, [r.key]);
+      lines.push(`- \`${r.srv.cmd}\`: started.`);
+    } else lines.push(`- \`${r.srv.cmd}\`: not started, ${r.why}.`);
+  }
+  saveSession(sid, s);
+  for (const { row: [lang, bin] } of found.filter(({ row }) => !onPath(row[1]))) {
+    lines.push(`- ${lang}: \`${bin}\` is not installed. Do not install it unless the user asks.`);
+  }
+  return '\n\nLanguage servers, already handled; type errors arrive as notes:\n' + lines.join('\n');
+}
+
+/** What a helper needs in watch mode: the per-user bin folders, and settings for servers that skip ignored files. */
+function watchLspEnv(s, key) {
+  const env = { PATH: [process.env.PATH, ...USER_BINS].filter(Boolean).join(delimiter) };
+  if (key === 'ty') {
+    // ty takes the nearest parent pyproject.toml as its project and skips what
+    // git ignores there. `include` is a glob, so the folder is escaped; a
+    // backslash cannot be, and `?` matches it.
+    const include = s.root.replace(/[^\p{L}\p{N}/._-]/gu, (c) => (c === '\\' ? '?' : `\\${c}`));
+    env.PP_LSP_SETTINGS = JSON.stringify({ ty: { configuration: { src: { 'respect-ignore-files': false, include: [include] } } } });
+  }
+  return env;
+}
+
+/**
+ * Does the claude process this hook belongs to have a terminal? false for a
+ * headless run and for one started from an agent's shell; null when it cannot be
+ * found. CLAUDECODE and friends prove nothing: a server started from an agent's
+ * shell passes them to every chat it opens. A `claude -p` typed in a real
+ * terminal does have one, and looks like any other session here.
+ */
+function claudeHasTerminal() {
+  const r = spawnSync('ps', ['-eo', 'pid=,ppid=,tty=,args='], { encoding: 'utf8', timeout: 3000, maxBuffer: 32 << 20, stdio: ['ignore', 'pipe', 'ignore'] });
+  const table = new Map();
+  for (const line of (r.stdout || '').split('\n')) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    if (m) table.set(Number(m[1]), { ppid: Number(m[2]), tty: m[3], args: m[4].split(/\s+/) });
+  }
+  let p = table.get(process.ppid);
+  for (let hops = 0; p && hops < 50; hops++, p = table.get(p.ppid)) {
+    const [bin, script = ''] = p.args;
+    const isClaude = /(^|\/)claude(\.exe)?$/.test(bin) || /\/claude\/versions\//.test(bin) ||
+      (/(^|\/)(node|bun)$/.test(bin) && /(^|\/)claude$|\/claude-code\//.test(script));
+    if (isClaude) return !/^[?-]+$/.test(p.tty);
+  }
+  return null;
 }
 
 // ---------- reporting ----------
@@ -300,7 +511,7 @@ function report(s, now) {
   } else if (now.tree !== s.tree) {
     // Who made each file's change: the ledger knows the content each subagent
     // left; a file whose content matches nothing there was changed by the user.
-    const raw = git(s.root, ['diff', '--raw', '--no-renames', '--no-abbrev', '-z', s.tree, now.tree]).split('\0');
+    const raw = gitFor(s, ['diff', '--raw', '--no-renames', '--no-abbrev', '-z', s.tree, now.tree]).split('\0');
     const groups = new Map();
     for (let i = 0; i + 1 < raw.length; i += 2) {
       const meta = raw[i].split(' ');
@@ -316,14 +527,14 @@ function report(s, now) {
       groups.get(label).push(path);
     }
     for (const [label, paths] of groups) {
-      const d = git(s.root, ['diff', '--no-color', '--no-ext-diff', '-U1', s.tree, now.tree, '--', ...paths]);
+      const d = gitFor(s, ['diff', '--no-color', '--no-ext-diff', '-U1', s.tree, now.tree, '--', ...paths]);
       out.push(`### ${label}\n` + fence(d));
     }
   }
   Object.assign(s, now, { since: Date.now() });
   if (!out.length) return '';
   return `pair-programming: changes in ${s.root} since you last looked. ` +
-    'These are exact diffs; no need to re-read the files for them.\n\n' + out.join('\n\n');
+    'These are exact diffs; no need to re-read the files for them.' + (s.watch ? ` ${TUTOR_SHORT}` : '') + '\n\n' + out.join('\n\n');
 }
 
 // ---------- type errors ----------
@@ -409,11 +620,13 @@ function enqueue(sid, s, paths, only) {
 }
 
 /** Files already changed against HEAD, so work in progress is checked too. */
-const dirtyFiles = (root) => tryGit(root, ['ls-files', '-m', '-o', '--exclude-standard']).split('\n').filter(Boolean).slice(0, 50);
+const dirtyFiles = (s) => (s.watch ? watchFiles(s.root).files : tryGit(s.root, ['ls-files', '-m', '-o', '--exclude-standard']).split('\n').filter(Boolean).slice(0, 50));
 
 /**
  * Start one helper per [key, {cmd, exts}] and wait, all in parallel, up to 10 s
  * in total, for each server to answer initialize or fail. Returns [{key, ok, why}].
+ * Watch mode runs inside SessionStart, so it waits only for the helper itself
+ * to come up; a server that fails later is reported by lspDelta.
  */
 function spawnHelpers(sid, s, entries) {
   const out = [];
@@ -424,23 +637,23 @@ function spawnHelpers(sid, s, entries) {
       const { spawn } = require('node:child_process');
       const c = spawn(process.execPath, process.argv.slice(1), { cwd: ${JSON.stringify(s.root)}, detached: true, stdio: 'ignore' });
       c.unref();`, LSP_HELPER, dir, s.root, srv.exts, '--', ...srv.cmd.split(/\s+/)], {
-      env: { ...process.env, PP_SESSION_FILE: sessionFile(sid) }, stdio: 'ignore', timeout: 5000,
+      env: { ...process.env, PP_SESSION_FILE: sessionFile(sid), ...(s.watch ? watchLspEnv(s, key) : {}) }, stdio: 'ignore', timeout: 5000,
     });
     out.push({ key, srv, dir, ok: false, why: child.error ? `could not start the helper: ${child.error.message}` : '' });
   }
-  const deadline = Date.now() + 10000;
+  const deadline = Date.now() + (s.watch ? 2000 : 10000);
   for (;;) {
     let waiting = false;
     for (const r of out) {
       if (r.why || r.ok) continue;
       const st = readJson(join(r.dir, 'state.json'));
-      if (st && st.ready) r.ok = true;
+      if (st && (st.ready || (s.watch && st.pid && !st.error))) r.ok = true;
       else if (st && st.error) r.why = st.error;
       else waiting = true;
     }
     if (!waiting) break;
     if (Date.now() > deadline) {
-      for (const r of out) if (!r.ok && !r.why) r.why = 'the server did not answer within 10 seconds';
+      for (const r of out) if (!r.ok && !r.why) r.why = s.watch ? 'its helper did not start' : 'the server did not answer within 10 seconds';
       break;
     }
     pause(150);
@@ -474,7 +687,7 @@ function startLsp(sid, spec) {
   }
   s.lsp = { ...lspServers(s), [key]: srv };
   s.lspSeen = s.lspSeen || [];
-  enqueue(sid, s, dirtyFiles(s.root), [key]);
+  enqueue(sid, s, dirtyFiles(s), [key]);
   saveSession(sid, s);
   const others = Object.keys(s.lsp).length - 1;
   return `pair-programming: type errors are on, from \`${srv.cmd}\` (files: ${exts === '*' ? 'all' : exts})` +
@@ -508,6 +721,7 @@ function lspDelta(sid, s, seen) {
       continue;
     }
     for (const [path, list] of Object.entries(st.diags || {})) {
+      if (s.watch && ignoredPath(s, relative(s.root, path))) continue; // a server may report files nobody sent it
       for (const d of list) now.push({ srv: key, path: relative(s.root, path), ...d });
     }
   }
@@ -581,10 +795,25 @@ function findParent(sid, transcript, cwd) {
     if (id === sid) continue;
     const s = loadSession(id);
     if (!s) continue;
+    if (s.watch) { // the folder need not be a repository; a headless run must not take it over
+      if (inside(realDir(cwd), s.root) && claudeHasTerminal()) return id;
+      continue;
+    }
     if (root === null) root = tryGit(cwd, ['rev-parse', '--show-toplevel']);
     if (root && s.root === root) return id;
   }
   return '';
+}
+
+/** Save a parent's state under this session id, with its own copy of a watch snapshot. */
+function adopt(sid, parent, s) {
+  delete s.lspSeen;
+  mkdirSync(SESSIONS, { recursive: true });
+  if (s.watch) {
+    cpSync(watchDir(parent), watchDir(sid), { recursive: true, force: true });
+    Object.assign(s, { gitDir: watchDir(sid), index: join(watchDir(sid), 'pp-index') });
+  }
+  saveSession(sid, s);
 }
 
 /** Copy the parent's state to this session id. Returns the parent id, or ''. */
@@ -592,15 +821,15 @@ function inherit(sid, ev) {
   const parent = findParent(sid, ev.transcript_path, ev.cwd || process.cwd());
   if (!parent) return '';
   const s = loadSession(parent);
-  delete s.lspSeen;
-  mkdirSync(SESSIONS, { recursive: true });
-  saveSession(sid, s);
+  adopt(sid, parent, s);
   if (ev.source !== 'fork') stopLsp(parent, null); // a fork's parent may still be running
   return parent;
 }
 
 /** Restart any language server whose helper is gone; return the resumed note. */
 function resume(sid, s, parent) {
+  if (s.watch && !realDir(s.root)) return `pair-programming: the watched folder ${s.root} is gone, so nothing is reported.`;
+  if (s.watch && !existsSync(s.gitDir)) return turnOnWatch(sid, s.root); // snapshot lost: start over
   const dead = Object.entries(lspServers(s)).filter(([key]) => {
     const st = readJson(join(lspDir(sid, key), 'state.json'));
     return !(st && st.pid && !st.error && alive(st.pid));
@@ -611,8 +840,8 @@ function resume(sid, s, parent) {
     s.lspSeen = dead.reduce((l, [key]) => dropSeen(l, key), s.lspSeen || []);
     for (const r of spawnHelpers(sid, s, dead)) {
       if (r.ok) {
-        lines.push(`- \`${r.srv.cmd}\`: restarted, ready.`);
-        enqueue(sid, s, dirtyFiles(s.root), [r.key]);
+        lines.push(`- \`${r.srv.cmd}\`: restarted${s.watch ? '' : ', ready'}.`);
+        enqueue(sid, s, dirtyFiles(s), [r.key]);
       } else {
         delete s.lsp[r.key];
         lines.push(`- \`${r.srv.cmd}\` did not restart: ${r.why}. Fix it, then run \`: pair-programming lsp ${r.srv.cmd}\`.`);
@@ -621,15 +850,58 @@ function resume(sid, s, parent) {
     if (!Object.keys(s.lsp).length) { delete s.lsp; delete s.lspSeen; }
   }
   saveSession(sid, s);
-  const ref = tryGit(s.root, ['symbolic-ref', '-q', '--short', 'HEAD']) || '(detached)';
-  return `pair-programming resumed for ${s.root} (branch ${ref}` +
+  const ref = s.watch ? '' : tryGit(s.root, ['symbolic-ref', '-q', '--short', 'HEAD']) || '(detached)';
+  return `pair-programming resumed for ${s.root} (${s.watch ? 'this folder only' : `branch ${ref}`}` +
     `${parent ? `, carried over from session ${parent.slice(0, 8)}` : ''}). ` +
     'Edits since it last reported, including any made while the session was closed, ' +
-    'arrive as diffs with your next note.' +
+    'arrive as diffs with your next note.' + (s.watch ? `\n\n${TUTOR}` : '') +
     (lines.length ? '\nLanguage servers:\n' + lines.join('\n') : '');
 }
 
 function sessionStart(sid, ev) {
+  const asked = process.env[WATCH_VAR];
+  if (!asked) return startSaved(sid, ev);
+  // The agent's own shells must not hand the variable to a claude they start.
+  if (process.env.CLAUDE_ENV_FILE) {
+    try { appendFileSync(process.env.CLAUDE_ENV_FILE, `unset ${WATCH_VAR}\n`); } catch { /* the terminal check remains */ }
+  }
+  const terminal = claudeHasTerminal();
+  if (terminal === false) return startSaved(sid, ev); // headless or started by an agent: not meant for it
+  const both = (a, b) => [a, b].filter(Boolean).join('\n\n');
+  const { root, why } = checkFolder(asked);
+  if (why) return both(`pair-programming: ${WATCH_VAR} ignored, ${why}.`, startSaved(sid, ev));
+  const byHand = `The user can turn it on with \`/pair-programming on --watch ${root}\`.`;
+  if (terminal === null) {
+    return both(`pair-programming: ${WATCH_VAR} ignored, could not find the claude process that owns this session. ${byHand}`, startSaved(sid, ev));
+  }
+  if (ev.source === 'resume' || ev.source === 'compact' || ev.source === 'fork') {
+    let saved = rawSession(sid);
+    let parent = '';
+    if (!saved) {
+      parent = transcriptIds(ev.transcript_path || '').find((id) => {
+        const p = id !== sid && rawSession(id);
+        return p && p.watch && p.root === root;
+      }) || '';
+      saved = parent ? rawSession(parent) : null;
+      if (saved?.off) saveSession(sid, saved);
+    }
+    if (saved?.off) {
+      return ev.source === 'compact' ? '' : `pair-programming stays off: it was turned off in this session. ${byHand}`;
+    }
+    if (saved) {
+      if (parent) {
+        adopt(sid, parent, saved);
+        if (ev.source !== 'fork') stopLsp(parent, null);
+      }
+      const other = saved.root !== root && ev.source !== 'compact' ? `It keeps the scope saved with this session, not ${root}. ${byHand}` : '';
+      return both(resume(sid, saved, parent), other);
+    }
+  }
+  return turnOnWatch(sid, root); // startup, /clear, or a resumed session that never had it
+}
+
+/** Re-arm what this session, or the one it continues, had saved. */
+function startSaved(sid, ev) {
   let parent = '';
   if (!existsSync(sessionFile(sid))) { // an "off" marker counts: it blocks inheriting
     parent = inherit(sid, ev);
@@ -670,7 +942,7 @@ function handle(ev) {
     const path0 = input.file_path || input.notebook_path;
     if (EDIT_TOOLS.has(tool) && path0) {
       const s = loadSession(sid);
-      if (s && s.lsp && path0.startsWith(s.root + '/') && !skipped(relative(s.root, path0))) enqueue(sid, s, [relative(s.root, path0)]);
+      if (s && s.lsp && path0.startsWith(s.root + '/') && !ignoredPath(s, relative(s.root, path0))) enqueue(sid, s, [relative(s.root, path0)]);
     }
     try { if (statSync(LEDGER).size > LEDGER_MAX) pruneLedger(); } catch { /* no ledger yet */ }
     const agent = ev.agent_type || ev.agent_id;
@@ -684,10 +956,14 @@ function handle(ev) {
   }
 
   if (event === 'UserPromptSubmit') {
+    const w = COMMAND_WATCH.exec(ev.prompt || '');
+    if (w) return watchByHand(sid, w[1], ev.cwd || process.cwd());
     const m = COMMAND.exec(ev.prompt || '');
     if (m) return (m[1] || 'on').toLowerCase() === 'off' ? turnOff(sid) : turnOn(sid, ev.cwd || process.cwd());
   }
   if (event === 'PreToolUse' && tool === 'Bash') {
+    const w = MARKER_WATCH.exec(input.command || '');
+    if (w) return watchByHand(sid, w[1], ev.cwd || process.cwd());
     const m = MARKER.exec(input.command || '');
     if (m) return m[1] === 'off' ? turnOff(sid) : turnOn(sid, ev.cwd || process.cwd());
     const l = LSP_MARKER.exec(input.command || '');
@@ -708,7 +984,9 @@ function handle(ev) {
   if (!s) return '';
   const now = snapshot(s);
   if (s.lsp && now.tree !== s.tree) { // anyone's edit, the main agent's included, gets checked
-    const changed = tryGit(s.root, ['diff', '--name-only', '--no-renames', s.tree, now.tree]).split('\n').filter(Boolean);
+    const changed = s.watch
+      ? gitFor(s, ['diff', '--name-only', '--no-renames', '-z', s.tree, now.tree]).split('\0').filter(Boolean)
+      : tryGit(s.root, ['diff', '--name-only', '--no-renames', s.tree, now.tree]).split('\n').filter(Boolean);
     enqueue(sid, s, changed);
   }
   let text = '';

@@ -1,7 +1,7 @@
 ---
 name: pair-programming
-description: Turn pair programming on or off for this session; it stays on across exit, claude -c and --resume. While it is on, every edit the user makes in the current git repository, and every edit a subagent makes, reaches the main agent as an exact diff labelled by who made it, so it never has to re-read a file to see what changed. Turning it on also lists the language servers for the repo's languages (ty, tsgo, gopls...), which the agent installs per user and starts, so type errors reach every agent too. Argument on or off.
-argument-hint: on | off
+description: Turn pair programming on or off for this session; it stays on across exit, claude -c and --resume. While it is on, every edit the user makes in the current git repository, and every edit a subagent makes, reaches the main agent as an exact diff labelled by who made it, so it never has to re-read a file to see what changed. Turning it on also lists the language servers for the repo's languages (ty, tsgo, gopls...), which the agent installs per user and starts, so type errors reach every agent too. Argument on or off; on --watch <folder> watches one exercise folder that is otherwise ignored.
+argument-hint: on | off | on --watch <folder>
 disable-model-invocation: true
 ---
 
@@ -21,7 +21,8 @@ shell command once, and the tool hook turns it on or off instead.
 : pair-programming on
 ```
 
-(`off` in place of `on` to turn it off.) Tell the user in one line what the
+(`off` in place of `on` to turn it off. If the user gave `--watch <folder>`, run
+`: pair-programming on --watch '<folder>'`, with the folder in quotes.) Tell the user in one line what the
 note said: on for which repo and branch, off, or why it did not turn on.
 
 ## What arrives while it is on
@@ -100,6 +101,43 @@ editor. The servers check in the background, so an edit's errors usually
 arrive one note after its diff. An error that only moves to another line is
 not reported again. At most 20 lines per note.
 
+## Watching one exercise folder
+
+Practice folders under `teaching-exercises/` are ignored by default. To watch
+one, the user runs `/pair-programming on --watch <folder>`, or a launcher sets
+`PAIR_PROGRAMMING_WATCH=<absolute folder>` on the `claude` process, which turns
+it on at session start with no command. That folder is then the whole scope:
+nothing outside it is reported, and it may be gitignored or outside any
+repository. The note says `(this folder only)`.
+
+**Be a tutor there.** The edits are the learner's attempt. Respond to what they
+changed, ask what they expect, and give the smallest useful hint. Do not
+volunteer the solution, and do not edit the exercise for them, unless they ask.
+Do not open or quote `.grade/` or a solution file.
+
+- Left out of every note: `.grade/`, any file or folder whose name starts with
+  `solution`, `.env` files, dependency and cache folders, symbolic links, and
+  files over 1 MB. A learner's own file named `solution.py` is left out too.
+- Language servers that are installed start by themselves. The note names the
+  missing ones; do not install them unless the user asks.
+- The variable at session start:
+
+| session start | result |
+|---|---|
+| new session, or `/clear` | on for that folder, even after an earlier off |
+| resume or compact, nothing saved | on for that folder |
+| resume or compact, saved as on | the saved scope and baseline are kept |
+| resume or compact, turned off before | stays off |
+
+- It is refused, with the reason, for a folder that is missing, not a folder,
+  a relative path in the variable, `/`, the home folder or a parent of it, a
+  `.grade` folder, or a folder with more than 5000 files.
+- A `claude` without a terminal, such as a grader or one started from an
+  agent's shell, ignores the variable. `claude -p` typed by hand in a real
+  terminal cannot be told apart and does follow it.
+- Snapshots are kept beside the session state, not in the user's repository,
+  and `off` deletes them.
+
 ## Closing and resuming the session
 
 Pair programming stays on until the user turns it off. Closing the session,
@@ -123,12 +161,13 @@ server has died. For amber, restart the server with its start line.
 - Only the git repository the session was in when it was turned on, and only
   files git would see: gitignored files are not tracked, and neither is
   anything inside a `teaching-exercises/` folder (practice exercises, their
-  grader and chat runs).
+  grader and chat runs), unless that folder is watched on purpose (above).
 - An edit the user saves while one of your own `Write`, `Edit` or `Bash` calls
   is running is absorbed with your edit and not reported.
 - A subagent working in its own worktree edits another folder, so its changes
   never appear here; its report is how you hear about them.
-- `/clear` starts a fresh session that does not inherit it; turn it on again.
+- `/clear` starts a fresh session that does not inherit it; turn it on again
+  (a session launched with `PAIR_PROGRAMMING_WATCH` turns on by itself).
 - State older than seven days is removed the next time anyone turns it on.
 - Type errors cover files changed since the server started, plus files already
   modified or untracked at that moment; files nobody touched are not checked.

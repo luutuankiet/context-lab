@@ -29,6 +29,9 @@ if (!dir || !root || dashes !== '--' || !cmd.length) {
 }
 const exts = extArg === '*' ? null : new Set(extArg.split(',').map((e) => e.replace(/^\./, '')));
 const sessionFile = process.env.PP_SESSION_FILE || '';
+// Settings by section name, e.g. {"ty": {...}}, for servers that need some.
+let settings = {};
+try { settings = JSON.parse(process.env.PP_LSP_SETTINGS || '{}'); } catch { /* defaults */ }
 const QUEUE = join(dir, 'queue.jsonl');
 const STATE = join(dir, 'state.json');
 const MAX_OPEN = 500;
@@ -128,7 +131,7 @@ function onMessage(msg) {
   }
   if (msg.id != null) { // a request from the server: answer so it never waits on us
     let result = null;
-    if (msg.method === 'workspace/configuration') result = (msg.params?.items || []).map(() => null);
+    if (msg.method === 'workspace/configuration') result = (msg.params?.items || []).map((i) => settings[i.section] ?? null);
     else if (msg.method === 'workspace/workspaceFolders') result = [folder];
     else if (msg.method === 'workspace/diagnostic/refresh') { pullAll(); }
     send({ id: msg.id, result });
@@ -259,6 +262,7 @@ writeState(true);
       rootUri: folder.uri,
       rootPath: root,
       workspaceFolders: [folder],
+      ...(Object.keys(settings).length ? { initializationOptions: Object.values(settings)[0] } : {}),
       capabilities: {
         textDocument: {
           synchronization: { didSave: true },
