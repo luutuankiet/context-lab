@@ -1,7 +1,7 @@
 ---
 name: pair-programming
-description: Turn pair programming on or off for this session; it stays on across exit, claude -c and --resume. While it is on, every edit the user makes in the current git repository, and every edit a subagent makes, reaches the main agent as an exact diff labelled by who made it, so it never has to re-read a file to see what changed. Turning it on also lists the language servers for the repo's languages (ty, tsgo, gopls...), which the agent installs per user and starts, so type errors reach every agent too. Argument on or off; on --watch <folder> watches one exercise folder that is otherwise ignored.
-argument-hint: on | off | on --watch <folder>
+description: Turn pair programming on or off for this session; it stays on across exit, claude -c and --resume. While it is on, every edit the user makes in the current git repository, and every edit a subagent makes, reaches the main agent as an exact diff labelled by who made it, so it never has to re-read a file to see what changed. Turning it on also lists the language servers for the repo's languages (ty, tsgo, gopls...), which the agent installs per user and starts, so type errors reach every agent too. Argument on or off; on in a gitignored folder or outside git watches that folder directly; on --watch <folder> watches one exercise folder that is otherwise ignored; resend repeats the last change report after a rewind.
+argument-hint: on | off | resend | on --watch <folder>
 disable-model-invocation: true
 ---
 
@@ -21,15 +21,22 @@ shell command once, and the tool hook turns it on or off instead.
 : pair-programming on
 ```
 
-(`off` in place of `on` to turn it off. If the user gave `--watch <folder>`, run
-`: pair-programming on --watch '<folder>'`, with the folder in quotes.) Tell the user in one line what the
-note said: on for which repo and branch, off, or why it did not turn on.
+(`off` in place of `on` to turn it off, `resend` to repeat the last report. If
+the user gave `--watch <folder>`, run `: pair-programming on --watch '<folder>'`,
+with the folder in quotes.) Tell the user in one line what the note said: on for
+which repo and branch, on for one folder and why, off, or why it did not turn on.
+
+Plain `on` in a folder git cannot see (gitignored, under `teaching-exercises/`,
+or not in any repository) watches that folder directly; the note says
+`(this folder only, watched directly because ...)`. A repository root or a
+tracked subfolder uses the whole repository, as before.
 
 ## What arrives while it is on
 
-Before each of your tool calls and with each user message, a note starting
-`pair-programming: changes in <repo>` may arrive. It holds exact diffs, grouped
-under one heading per author:
+Every user message opens with one line, `pair-programming is on, watching
+<folder>.` Before each of your tool calls and with each user message, a
+numbered report starting `pair-programming report #N: changes in <folder>` may
+arrive. It holds exact diffs, grouped under one heading per author:
 
 | heading | who changed it |
 |---|---|
@@ -40,6 +47,16 @@ under one heading per author:
 
 Treat the diff as already read: do not re-read a file just to see what the
 note shows. Your own edits are never reported back to you.
+
+## After a rewind
+
+A rewind drops turns from your context, and a report delivered in one of them
+goes with it. When no report came with the message, the on line names the last
+one: `Last change report: #N (<files>)`. If report #N is not in your context,
+run `: pair-programming resend` once; it diffs again from where report #N
+started. The user can type `/pair-programming resend` too. It covers
+everything since report #N started, so an edit you made yourself after it
+comes back labelled as the user's.
 
 ## Language servers: start them without being asked
 
@@ -132,8 +149,10 @@ Do not open or quote `.grade/` or a solution file.
 - It is refused, with the reason, for a folder that is missing, not a folder,
   a relative path in the variable, `/`, the home folder or a parent of it, a
   `.grade` folder, or a folder with more than 5000 files.
-- A `claude` without a terminal, such as a grader or one started from an
-  agent's shell, ignores the variable. `claude -p` typed by hand in a real
+- A `claude` proven to have no terminal, such as a grader or one started from
+  an agent's shell, ignores the variable. When the `claude` process cannot be
+  found at all, the variable is trusted and the process chain is logged to
+  `~/.claude/pair-programming/debug.log`. `claude -p` typed by hand in a real
   terminal cannot be told apart and does follow it.
 - Snapshots are kept beside the session state, not in the user's repository,
   and `off` deletes them.
@@ -161,7 +180,9 @@ server has died. For amber, restart the server with its start line.
 - Only the git repository the session was in when it was turned on, and only
   files git would see: gitignored files are not tracked, and neither is
   anything inside a `teaching-exercises/` folder (practice exercises, their
-  grader and chat runs), unless that folder is watched on purpose (above).
+  grader and chat runs), unless that folder is watched (above).
+- `resend` is not an undo: after a rewind that also restored files, it shows
+  the difference from report #N's starting point to the files as they are now.
 - An edit the user saves while one of your own `Write`, `Edit` or `Bash` calls
   is running is absorbed with your edit and not reported.
 - A subagent working in its own worktree edits another folder, so its changes

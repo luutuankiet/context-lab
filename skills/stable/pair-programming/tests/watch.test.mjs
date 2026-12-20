@@ -58,11 +58,13 @@ function fire(event, { sid = 's1', ps = 'terminal', watch, cwd = ex, env = {}, .
   return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : '';
 }
 const start = (source, opts) => fire('SessionStart', { source, watch: ex, ...opts });
-const prompt = (text, opts) => fire('UserPromptSubmit', { prompt: text, ...opts });
+// Every prompt while on opens with a one-line "pair-programming is on" note; tests of it use fire().
+const ON_NOTE = /^pair-programming is on, watching [^\n]*\n*/;
+const prompt = (text, opts) => fire('UserPromptSubmit', { prompt: text, ...opts }).replace(ON_NOTE, '');
 const off = (sid) => prompt('/pair-programming off', { sid });
 
 test.after(() => {
-  for (const sid of ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9']) fire('SessionEnd', { sid });
+  for (const sid of ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 's12', 's13', 's14', 's15']) fire('SessionEnd', { sid });
   rmSync(base, { recursive: true, force: true });
 });
 
@@ -168,10 +170,20 @@ test('off removes the snapshot and the server; resume and compact stay off; /cle
   assert.match(start('startup', { sid: 's3' }), /is on for/);
 });
 
-test('a headless or unidentified claude ignores the variable', () => {
+test('a provably headless claude ignores the variable', () => {
   for (const source of ['startup', 'resume', 'clear']) assert.equal(start(source, { sid: 's4', ps: 'headless' }), '');
-  assert.match(start('startup', { sid: 's4', ps: 'missing' }), /could not find the claude process/);
   assert.ok(!existsSync(join(config, 'pair-programming', 'sessions', 's4.json')));
+});
+
+test('a claude that cannot be found trusts the variable and logs why', () => {
+  const out = start('startup', { sid: 's10', ps: 'missing', env: { GMD_TERM_ID: 't7' } });
+  assert.match(out, new RegExp(`is on for ${ex.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} \\(this folder only`));
+  const log = readFileSync(join(config, 'pair-programming', 'debug.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  const line = log.find((r) => r.sid === 's10');
+  assert.ok(line, 'a debug.log line for the session');
+  assert.match(line.why, /claude process not found/);
+  assert.equal(line.ide, 'gh-md-editor terminal t7');
+  off('s10');
 });
 
 test('leaked agent variables alone do not block it', () => {
@@ -225,4 +237,61 @@ console.log(r.stdout.includes('is on for') ? 'TURNED ON' : 'STAYED OFF');
   assert.match(inTerminal.stdout, /TURNED ON/);
   const nested = spawnSync('setsid', ['-w', 'bash', '-c', run('s4x')], { env, encoding: 'utf8' });
   assert.match(nested.stdout, /STAYED OFF/);
+});
+
+// Plain `on`, no variable, from the four places an editor can be opened.
+const scratch = join(repo, 'tmp', 'scratch'); // tmp/ is gitignored
+const sub = join(repo, 'src');
+const bare = join(base, 'bare');
+for (const dir of [scratch, sub, bare]) mkdirSync(dir, { recursive: true });
+writeFileSync(join(scratch, 'try.py'), 'n = 1\n');
+writeFileSync(join(sub, 'mod.py'), 'm = 1\n');
+writeFileSync(join(bare, 'b.py'), 'b = 1\n');
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+test('plain on: the repository root and a tracked subfolder use the repository mode', () => {
+  assert.match(prompt('/pair-programming on', { sid: 's11', cwd: repo }), new RegExp(`is on for ${esc(repo)} \\(branch main`));
+  assert.match(prompt('/pair-programming on', { sid: 's11', cwd: sub }), new RegExp(`is on for ${esc(repo)} \\(branch main`));
+  off('s11');
+});
+
+test('plain on: a gitignored subfolder and a folder outside git are watched directly, and a user edit arrives', () => {
+  for (const [cwd, why, file] of [[scratch, `it is gitignored in ${repo}`, 'try.py'], [bare, 'it is not inside a git repository', 'b.py']]) {
+    const on = prompt('/pair-programming on', { sid: 's12', cwd });
+    assert.match(on, new RegExp(`is on for ${esc(cwd)} \\(this folder only, watched directly because ${esc(why)}\\)`));
+    appendFileSync(join(cwd, file), 'added = 2\n');
+    assert.match(prompt('look', { sid: 's12', cwd }), /\+added = 2/);
+    off('s12');
+  }
+});
+
+test('each prompt opens with a note; reports are numbered; the note names the last one', () => {
+  prompt('/pair-programming on', { sid: 's13', cwd: scratch });
+  const quiet = fire('UserPromptSubmit', { sid: 's13', cwd: scratch, prompt: 'hi' });
+  assert.equal(quiet, `pair-programming is on, watching ${scratch} (this folder only).`); // no report yet: no resend hint
+  appendFileSync(join(scratch, 'try.py'), 'r1 = 1\n');
+  const first = fire('UserPromptSubmit', { sid: 's13', cwd: scratch, prompt: 'look' });
+  assert.match(first, new RegExp(`^pair-programming is on, watching ${esc(scratch)} \\(this folder only\\)\\.\\n\\npair-programming report #1: changes in`));
+  assert.doesNotMatch(first.split('\n')[0], /resend/); // the report is right here
+  const next = fire('UserPromptSubmit', { sid: 's13', cwd: scratch, prompt: 'and now?' });
+  assert.match(next, /^pair-programming is on, watching .*\. Last change report: #1 \(try\.py\); if it is not in your context \(a rewind drops it\), run `: pair-programming resend`\.$/);
+  appendFileSync(join(scratch, 'try.py'), 'r2 = 1\n');
+  assert.match(fire('PreToolUse', { sid: 's13', cwd: scratch, tool_name: 'Read', tool_input: {} }), /report #2: changes in/);
+  assert.doesNotMatch(fire('PreToolUse', { sid: 's13', cwd: scratch, tool_name: 'Read', tool_input: {} }), /is on, watching/); // prompts only
+});
+
+test('after a rewind, resend repeats the last report from its saved baseline', () => {
+  // Report #2 above was "delivered" and then rewound away; the baseline already moved past it.
+  assert.equal(prompt('look', { sid: 's13', cwd: scratch }), '');
+  const again = prompt('/pair-programming resend', { sid: 's13', cwd: scratch });
+  assert.match(again, /^pair-programming report #2, sent again: changes in/);
+  assert.match(again, /\+r2 = 1/);
+  assert.doesNotMatch(again, /\+r1 = 1/); // that was report #1
+  assert.match(again, /shows up here as the user's/);
+  const bash = fire('PreToolUse', { sid: 's13', cwd: scratch, tool_name: 'Bash', tool_input: { command: ': pair-programming resend' } });
+  assert.match(bash, /report #2, sent again[\s\S]*\+r2 = 1/);
+  assert.equal(stateOf('s13').watch, true); // resend did not turn it on again or switch mode
+  off('s13');
+  assert.equal(fire('UserPromptSubmit', { sid: 's13', cwd: scratch, prompt: 'hi' }), ''); // off: no note
+  assert.match(prompt('/pair-programming resend', { sid: 's14', cwd: scratch }), /is off; there is no change report/);
 });

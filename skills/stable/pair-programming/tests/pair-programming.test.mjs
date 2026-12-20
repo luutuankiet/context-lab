@@ -28,7 +28,9 @@ function fire(event, extra = {}) {
   if (r.stderr) process.stderr.write(r.stderr);
   return r.stdout ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : '';
 }
-const prompt = (text) => fire('UserPromptSubmit', { prompt: text });
+// Every prompt while on opens with a one-line "pair-programming is on" note; tests of it use fire().
+const ON_NOTE = /^pair-programming is on, watching [^\n]*\n*/;
+const prompt = (text) => fire('UserPromptSubmit', { prompt: text }).replace(ON_NOTE, '');
 const sub = { agent_id: 'a1', agent_type: 'Explore' };
 
 sh('git init -q -b main && git config user.email t@t && git config user.name t');
@@ -45,9 +47,14 @@ test('off by default: edits are not reported', () => {
   edit('app.py', 'a = 0', 'a = 1');
 });
 
-test('turning on outside a git repo says so', () => {
-  const out = fire('UserPromptSubmit', { prompt: '/pair-programming on', cwd: tmpdir() });
-  assert.match(out, /not inside a git repository/);
+test('turning on outside a git repo watches that folder directly', () => {
+  const bare = mkdtempSync(join(tmpdir(), 'pp-nogit-'));
+  writeFileSync(join(bare, 'a.py'), 'n = 1\n');
+  const out = fire('UserPromptSubmit', { session_id: 'nogit', prompt: '/pair-programming on', cwd: bare });
+  assert.match(out, /is on for .*pp-nogit-\w+ \(this folder only, watched directly because it is not inside a git repository\)/);
+  assert.doesNotMatch(out, /exercise/i); // not a teaching folder: no tutor text
+  fire('UserPromptSubmit', { session_id: 'nogit', prompt: '/pair-programming off', cwd: bare });
+  rmSync(bare, { recursive: true, force: true });
 });
 
 test('turning on, plugin-qualified command', () => {

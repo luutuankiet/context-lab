@@ -4,7 +4,9 @@
 // user, or one of the agent's subagents. Off by default; off costs one stat.
 //
 //   UserPromptSubmit  "/pair-programming on|off" turns it on or off for this
-//                     session; otherwise, report changes and move the baseline
+//                     session, "resend" repeats the last report; otherwise,
+//                     while on, open with a one-line "pair-programming is on"
+//                     note, then report changes and move the baseline
 //   PreToolUse        main agent only: report changes and move the baseline
 //   PostToolUse       main agent's Write/Edit/Bash: move the baseline silently,
 //                     so the agent's own edits are never reported back to it.
@@ -32,7 +34,13 @@
 // Watch mode, an explicit opt-in for one folder that is otherwise ignored (an
 // exercise under teaching-exercises/): `on --watch <folder>`, or a launcher
 // that sets PAIR_PROGRAMMING_WATCH=<absolute folder> on the claude process. See
-// "watch mode" below.
+// "watch mode" below. Plain `on` picks watch mode by itself when cwd is
+// gitignored, under teaching-exercises/, or not in a git repository. The
+// variable is trusted unless the claude process is found and provably has no
+// terminal; when it cannot be found, that is logged to debug.log and it is
+// trusted anyway.
+//
+// Reports are numbered and survive a rewind: see "surviving a rewind" below.
 //
 // Any failure prints nothing and exits 0: a nudge must never break a session.
 
@@ -65,6 +73,9 @@ const MARKER = /^\s*:\s*pair-programming\s+(on|off)\s*$/;
 const COMMAND_WATCH = /^\s*\/(?:[\w.-]+:)?pair-programming\s+(?:on\s+)?--watch(?:[ \t=]+([^\r\n]*))?(?:[\r\n]|$)/i;
 const MARKER_WATCH = /^\s*:\s*pair-programming\s+on\s+--watch(?:[ \t=]+([^\r\n]*))?\s*$/;
 const LSP_MARKER = /^\s*:\s*pair-programming\s+lsp\s+(.+?)\s*$/;
+// `resend`: the last change report again. Matched before COMMAND, which would read it as `on`.
+const COMMAND_RESEND = /^\s*\/(?:[\w.-]+:)?pair-programming\s+resend\s*(?:[\r\n]|$)/i;
+const MARKER_RESEND = /^\s*:\s*pair-programming\s+resend\s*$/;
 const LSP_HELPER = join(dirname(fileURLToPath(import.meta.url)), 'pair-programming-lsp.mjs');
 const LSP_MAX = 20; // error lines per note
 // The default language server per language, offered when pair programming is
@@ -211,9 +222,36 @@ function pruneLedger(now = Date.now()) {
   } catch { /* no ledger yet */ }
 }
 
+/**
+ * Why repository mode would report nothing for edits in cwd, or '' when it works:
+ * cwd is gitignored, or under the always-skipped exercise folder.
+ */
+function repoHides(root, cwd) {
+  const rel = relative(root, realDir(cwd) || cwd);
+  if (!rel || rel.startsWith('..')) return '';
+  if (skipped(rel)) return `it is under ${SKIP_DIR}/, which the repository mode leaves out`;
+  try { git(root, ['check-ignore', '-q', '--', rel]); return `it is gitignored in ${root}`; } catch { return ''; }
+}
+
+/**
+ * Plain `on`. Repository mode when cwd is a tracked part of a repository; else
+ * watch mode on PAIR_PROGRAMMING_WATCH or on cwd itself, so an editor opened on
+ * an ignored or git-less folder still gets the user's edits reported.
+ */
 function turnOn(sid, cwd) {
   const root = tryGit(cwd, ['rev-parse', '--show-toplevel']);
-  if (!root) return `pair-programming: not turned on. ${cwd} is not inside a git repository; cd into one and run it again.`;
+  const asked = process.env[WATCH_VAR];
+  const away = root ? repoHides(root, cwd) : 'it is not inside a git repository';
+  if (asked || away) {
+    const folder = asked && isAbsolute(asked) ? asked : cwd;
+    const { root: w, why } = checkFolder(folder);
+    if (why) {
+      return `pair-programming: not turned on. ${away ? `${cwd} cannot use the repository mode (${away}), and watching ` : 'Watching '}` +
+        `it directly is refused: ${why}. Run \`/pair-programming on --watch <smaller folder>\`, or cd into a git repository.`;
+    }
+    const tutor = Boolean(asked) || w.split('/').includes(SKIP_DIR);
+    return turnOnWatch(sid, w, { tutor, why: asked ? `${WATCH_VAR} names it` : away });
+  }
   mkdirSync(SESSIONS, { recursive: true });
   stopLsp(sid, null); // turning on again starts clean
   rmSync(watchDir(sid), { recursive: true, force: true });
@@ -394,22 +432,26 @@ function watchByHand(sid, arg, cwd) {
   return why ? `pair-programming: not turned on, ${why}.` : turnOnWatch(sid, root);
 }
 
-function turnOnWatch(sid, root) {
+/** Watch one folder. tutor: it is an exercise (the default for --watch and the variable); why: shown when chosen for the user. */
+function turnOnWatch(sid, root, { tutor = true, why = '' } = {}) {
   stopLsp(sid, null);
   prune();
   const gitDir = watchDir(sid);
   rmSync(gitDir, { recursive: true, force: true });
   mkdirSync(SESSIONS, { recursive: true });
   mkdirSync(gitDir, { recursive: true, mode: 0o700 }); // it holds copies of the user's files
-  const s = { root, watch: true, gitDir, index: join(gitDir, 'pp-index'), since: Date.now() };
+  const s = { root, watch: true, gitDir, index: join(gitDir, 'pp-index'), since: Date.now(), ...(tutor ? {} : { plain: true }) };
   gitFor(s, ['init', '-q', '--template=']);
   Object.assign(s, snapshot(s));
   saveSession(sid, s); // before the helpers start: they stop when it is missing or off
-  return `pair-programming is on for ${root} (this folder only). ` +
+  return `pair-programming is on for ${root} (this folder only${why ? `, watched directly because ${why}` : ''}). ` +
     'From now on, edits the user makes there and edits your subagents make reach you as diffs, labelled by who made them, ' +
     'gitignored files included. Grader files, solutions, `.env` files and files over 1 MB are left out. ' +
-    `Your own edits are never reported back. It stays on when this session is closed and resumed.\n\n${TUTOR}` + startInstalled(sid, s);
+    `Your own edits are never reported back. It stays on when this session is closed and resumed.${tutorNote(s, TUTOR)}` + startInstalled(sid, s);
 }
+
+/** The tutor text for an exercise folder; nothing for a folder watched only because git cannot see it. */
+const tutorNote = (s, text) => (s.watch && !s.plain ? `\n\n${text}` : '');
 
 /** Start the language servers that are installed; only name the others. */
 function startInstalled(sid, s) {
@@ -454,21 +496,36 @@ function watchLspEnv(s, key) {
  * shell passes them to every chat it opens. A `claude -p` typed in a real
  * terminal does have one, and looks like any other session here.
  */
-function claudeHasTerminal() {
+function claudeHasTerminal() { return findClaude().terminal; }
+
+/** {terminal, chain, ps}: the verdict above, the ancestry walked, and how ps went. */
+function findClaude() {
   const r = spawnSync('ps', ['-eo', 'pid=,ppid=,tty=,args='], { encoding: 'utf8', timeout: 3000, maxBuffer: 32 << 20, stdio: ['ignore', 'pipe', 'ignore'] });
   const table = new Map();
   for (const line of (r.stdout || '').split('\n')) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
-    if (m) table.set(Number(m[1]), { ppid: Number(m[2]), tty: m[3], args: m[4].split(/\s+/) });
+    if (m) table.set(Number(m[1]), { pid: Number(m[1]), ppid: Number(m[2]), tty: m[3], args: m[4].split(/\s+/) });
   }
+  const chain = [];
   let p = table.get(process.ppid);
   for (let hops = 0; p && hops < 50; hops++, p = table.get(p.ppid)) {
+    chain.push(`${p.pid} ${p.ppid} ${p.tty} ${p.args.join(' ').slice(0, 160)}`);
     const [bin, script = ''] = p.args;
     const isClaude = /(^|\/)claude(\.exe)?$/.test(bin) || /\/claude\/versions\//.test(bin) ||
       (/(^|\/)(node|bun)$/.test(bin) && /(^|\/)claude$|\/claude-code\//.test(script));
-    if (isClaude) return !/^[?-]+$/.test(p.tty);
+    if (isClaude) return { terminal: !/^[?-]+$/.test(p.tty), chain };
   }
-  return null;
+  return { terminal: null, chain, ps: { status: r.status, error: r.error ? String(r.error) : null, rows: table.size, ppid: process.ppid } };
+}
+
+/** Append one JSON line to STATE/debug.log, kept under 256 KB, for a case worth diagnosing later. */
+function debugLog(record) {
+  const path = join(STATE, 'debug.log');
+  try {
+    mkdirSync(STATE, { recursive: true });
+    try { if (statSync(path).size > 256 << 10) rmSync(path, { force: true }); } catch { /* no log yet */ }
+    appendFileSync(path, JSON.stringify({ ts: new Date().toISOString(), ...record }) + '\n');
+  } catch { /* diagnosis only */ }
 }
 
 // ---------- reporting ----------
@@ -534,7 +591,7 @@ function report(s, now) {
   Object.assign(s, now, { since: Date.now() });
   if (!out.length) return '';
   return `pair-programming: changes in ${s.root} since you last looked. ` +
-    'These are exact diffs; no need to re-read the files for them.' + (s.watch ? ` ${TUTOR_SHORT}` : '') + '\n\n' + out.join('\n\n');
+    'These are exact diffs; no need to re-read the files for them.' + (s.watch && !s.plain ? ` ${TUTOR_SHORT}` : '') + '\n\n' + out.join('\n\n');
 }
 
 // ---------- type errors ----------
@@ -796,7 +853,7 @@ function findParent(sid, transcript, cwd) {
     const s = loadSession(id);
     if (!s) continue;
     if (s.watch) { // the folder need not be a repository; a headless run must not take it over
-      if (inside(realDir(cwd), s.root) && claudeHasTerminal()) return id;
+      if (inside(realDir(cwd), s.root) && claudeHasTerminal() !== false) return id; // null: trusted, see sessionStart
       continue;
     }
     if (root === null) root = tryGit(cwd, ['rev-parse', '--show-toplevel']);
@@ -829,7 +886,7 @@ function inherit(sid, ev) {
 /** Restart any language server whose helper is gone; return the resumed note. */
 function resume(sid, s, parent) {
   if (s.watch && !realDir(s.root)) return `pair-programming: the watched folder ${s.root} is gone, so nothing is reported.`;
-  if (s.watch && !existsSync(s.gitDir)) return turnOnWatch(sid, s.root); // snapshot lost: start over
+  if (s.watch && !existsSync(s.gitDir)) return turnOnWatch(sid, s.root, { tutor: !s.plain }); // snapshot lost: start over
   const dead = Object.entries(lspServers(s)).filter(([key]) => {
     const st = readJson(join(lspDir(sid, key), 'state.json'));
     return !(st && st.pid && !st.error && alive(st.pid));
@@ -854,7 +911,7 @@ function resume(sid, s, parent) {
   return `pair-programming resumed for ${s.root} (${s.watch ? 'this folder only' : `branch ${ref}`}` +
     `${parent ? `, carried over from session ${parent.slice(0, 8)}` : ''}). ` +
     'Edits since it last reported, including any made while the session was closed, ' +
-    'arrive as diffs with your next note.' + (s.watch ? `\n\n${TUTOR}` : '') +
+    'arrive as diffs with your next note.' + tutorNote(s, TUTOR) +
     (lines.length ? '\nLanguage servers:\n' + lines.join('\n') : '');
 }
 
@@ -865,15 +922,23 @@ function sessionStart(sid, ev) {
   if (process.env.CLAUDE_ENV_FILE) {
     try { appendFileSync(process.env.CLAUDE_ENV_FILE, `unset ${WATCH_VAR}\n`); } catch { /* the terminal check remains */ }
   }
-  const terminal = claudeHasTerminal();
-  if (terminal === false) return startSaved(sid, ev); // headless or started by an agent: not meant for it
+  // false = a claude proven to have no terminal: headless, or started from an
+  // agent's shell, which inherits the variable. Not meant for it. null = the
+  // owner was not found in ps; the variable is trusted then, because a launcher
+  // set it on purpose, and the ancestry is logged so the miss can be diagnosed.
+  // GMD_TERM_ID (set by the gh-md-editor IDE on every terminal it opens) is
+  // logged but not trusted: an agent's shell inside an IDE chat inherits it too.
+  const found = findClaude();
+  const terminal = found.terminal;
+  if (terminal === false) return startSaved(sid, ev);
+  if (terminal === null) {
+    debugLog({ event: 'SessionStart', source: ev.source, sid, why: 'claude process not found; trusting the variable',
+      watch: asked, ide: process.env.GMD_TERM_ID ? `gh-md-editor terminal ${process.env.GMD_TERM_ID}` : '', ...found });
+  }
   const both = (a, b) => [a, b].filter(Boolean).join('\n\n');
   const { root, why } = checkFolder(asked);
   if (why) return both(`pair-programming: ${WATCH_VAR} ignored, ${why}.`, startSaved(sid, ev));
   const byHand = `The user can turn it on with \`/pair-programming on --watch ${root}\`.`;
-  if (terminal === null) {
-    return both(`pair-programming: ${WATCH_VAR} ignored, could not find the claude process that owns this session. ${byHand}`, startSaved(sid, ev));
-  }
   if (ev.source === 'resume' || ev.source === 'compact' || ev.source === 'fork') {
     let saved = rawSession(sid);
     let parent = '';
@@ -956,12 +1021,14 @@ function handle(ev) {
   }
 
   if (event === 'UserPromptSubmit') {
+    if (COMMAND_RESEND.test(ev.prompt || '')) return resend(sid);
     const w = COMMAND_WATCH.exec(ev.prompt || '');
     if (w) return watchByHand(sid, w[1], ev.cwd || process.cwd());
     const m = COMMAND.exec(ev.prompt || '');
     if (m) return (m[1] || 'on').toLowerCase() === 'off' ? turnOff(sid) : turnOn(sid, ev.cwd || process.cwd());
   }
   if (event === 'PreToolUse' && tool === 'Bash') {
+    if (MARKER_RESEND.test(input.command || '')) return resend(sid);
     const w = MARKER_WATCH.exec(input.command || '');
     if (w) return watchByHand(sid, w[1], ev.cwd || process.cwd());
     const m = MARKER.exec(input.command || '');
@@ -990,8 +1057,10 @@ function handle(ev) {
     enqueue(sid, s, changed);
   }
   let text = '';
+  let note = '';
   if (event === 'UserPromptSubmit' || event === 'PreToolUse') {
-    text = report(s, now);
+    text = numbered(s, now);
+    if (event === 'UserPromptSubmit') note = onNote(s, Boolean(text));
     if (s.lsp) {
       const [errs, seen] = lspDelta(sid, s, s.lspSeen || []);
       s.lspSeen = seen;
@@ -999,7 +1068,61 @@ function handle(ev) {
     }
   } else Object.assign(s, now, { since: Date.now() }); // PostToolUse: absorb own edit
   saveSession(sid, s);
-  return resumed && text ? `${resumed}\n\n${text}` : resumed || text;
+  return [note, resumed, text].filter(Boolean).join('\n\n');
+}
+
+// ---------- surviving a rewind ----------
+//
+// A rewind (Esc Esc, or /rewind) drops turns from the agent's context, and a
+// change report delivered in a dropped turn goes with them, while the baseline
+// has already moved past it. So every report is numbered and the baseline it
+// started from is kept in s.last; each prompt opens with a one-line note naming
+// the last report, and `resend` diffs from that saved baseline again. Known
+// limit: resend shows everything since report N started, so an edit the agent
+// itself made after report N comes back labelled as the user's.
+
+/** report(), numbered, keeping the baseline it started from for `resend`. */
+function numbered(s, now) {
+  const before = { tree: s.tree, head: s.head, ref: s.ref, since: s.since };
+  const text = report(s, now);
+  if (!text) return '';
+  const n = (s.reports || 0) + 1;
+  s.reports = n;
+  s.last = { ...before, n, files: changedNames(s, before, now) };
+  return text.replace(/^pair-programming: changes in/, `pair-programming report #${n}: changes in`);
+}
+
+/** Up to 4 changed file names, for the one-line note. */
+function changedNames(s, before, now) {
+  if (now.head !== before.head) return 'HEAD moved';
+  let names = [];
+  try {
+    names = gitFor(s, ['diff', '--name-only', '--no-renames', '-z', before.tree, now.tree]).split('\0').filter(Boolean);
+  } catch { return ''; }
+  return names.slice(0, 4).join(', ') + (names.length > 4 ? ` and ${names.length - 4} more` : '');
+}
+
+/** The first line of every prompt's note while on. */
+function onNote(s, hasReport) {
+  const line = `pair-programming is on, watching ${s.root}${s.watch ? ' (this folder only)' : ''}.`;
+  if (hasReport || !s.last) return line;
+  return `${line} Last change report: #${s.last.n}${s.last.files ? ` (${s.last.files})` : ''}; ` +
+    'if it is not in your context (a rewind drops it), run `: pair-programming resend`.';
+}
+
+/** `resend`: report again from the baseline the last report started from. */
+function resend(sid) {
+  const s = loadSession(sid);
+  if (!s) return 'pair-programming is off; there is no change report to resend.';
+  if (!s.last) return 'pair-programming: no change report has been sent in this session yet, so there is nothing to resend.';
+  const { n } = s.last;
+  Object.assign(s, { tree: s.last.tree, head: s.last.head, ref: s.last.ref, since: s.last.since });
+  const now = snapshot(s);
+  const text = report(s, now);
+  saveSession(sid, s);
+  if (!text) return `pair-programming: report #${n} has nothing left to show; the files are back where they were before it.`;
+  return text.replace(/^pair-programming: changes in/, `pair-programming report #${n}, sent again: changes in`) +
+    `\n\nThis covers everything since report #${n} started, so an edit you made yourself after it shows up here as the user's.`;
 }
 
 function main() {
