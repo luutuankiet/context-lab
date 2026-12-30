@@ -27,6 +27,12 @@ host this operator works on. Bash and markdown; no build, no runtime.
 - **This repo contributes one statusline segment; it does not own the line.** An
   executable in `statusline.d/` is discovered every render, so adding or removing
   one is `git mv`. Contributors own their own width (ADR 0012).
+- **Pair programming and `repo-context-audit` have a copy in another repo.** The
+  [teach-ide](https://github.com/luutuankiet/teach-ide) VS Code extension carries
+  its own version of `skills/stable/pair-programming/` and its hooks
+  (`claude/hooks/pair-programming*.mjs`), and a plain copy of the audit skill. Nothing
+  checks that they agree: after changing either here, update teach-ide too, or
+  open an issue there.
 
 ## Layout
 
