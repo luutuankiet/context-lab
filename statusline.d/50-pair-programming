@@ -4,6 +4,7 @@
 # the primary line:
 #
 #   ⇄pair      green  on, and the session is standing inside its repository
+#   ⇄pair·↻    dim    on; a language server restarts at the next prompt or tool call
 #   ⇄pair·off  dim    off, never turned on, or turned off
 #   ⇄pair·?    amber  on, but the session is outside its repository, or one of
 #                     its language-server helpers is dead
@@ -53,21 +54,18 @@ EOF
 ok=1
 case "$cwd" in "$root"|"$root"/*) ;; *) ok=0 ;; esac
 
-# Every configured helper must have a state file and a live pid. One `jq` for
-# all of them; a helper that recorded an error counts as dead.
+# A helper that is not running is restarted by the hook at the next prompt or
+# tool call: dim, not amber. After three tries (lspTries) it is a real problem.
+restart=0
 if [ "$ok" -eq 1 ] && [ -n "$keys" ]; then
-  files=""
   for k in $keys; do
-    f="$state/lsp/$sid/$k/state.json"
-    if [ -f "$f" ]; then files="$files $f"; else ok=0; fi
+    pid=$(jq -r 'if (.error // "") != "" then 0 else (.pid // 0) end' "$state/lsp/$sid/$k/state.json" 2>/dev/null)
+    if [ "${pid:-0}" -gt 0 ] 2>/dev/null && kill -0 "$pid" 2>/dev/null; then continue; fi
+    tries=$(jq -r --arg k "$k" '.lspTries[$k].n // 0' "$file" 2>/dev/null)
+    if [ "$k" != "." ] && [ "${tries:-0}" -lt 3 ] 2>/dev/null; then restart=1; else ok=0; fi
   done
-  if [ "$ok" -eq 1 ]; then
-    # shellcheck disable=SC2086  # word splitting is the point: one path per key
-    for pid in $(jq -r 'if (.error // "") != "" then 0 else (.pid // 0) end' $files 2>/dev/null); do
-      if [ "$pid" -le 0 ] 2>/dev/null || ! kill -0 "$pid" 2>/dev/null; then ok=0; fi
-    done
-  fi
 fi
 
+if [ "$ok" -eq 1 ] && [ "$restart" -eq 1 ]; then printf '  %s⇄pair·↻%s' "$DIM" "$RST"; exit 0; fi
 if [ "$ok" -eq 1 ]; then printf '  %s⇄pair%s' "$GREEN" "$RST"
 else printf '  %s⇄pair·?%s' "$AMBER" "$RST"; fi

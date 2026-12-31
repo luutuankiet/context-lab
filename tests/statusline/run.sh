@@ -299,10 +299,14 @@ ppstate '{"root":"/repo","lsp":{"ty":{"cmd":"ty server","exts":"py"}}}'
 printf '{"pid":%s}' "$$" > "$PPCFG/pair-programming/lsp/ps/ty/state.json"
 is "on, language server helper alive" "$(plain "$(pp /repo)")" "  ⇄pair"
 printf '{"pid":%s}' "$DEAD" > "$PPCFG/pair-programming/lsp/ps/ty/state.json"
-is "on, language server helper dead" "$(plain "$(pp /repo)")" "  ⇄pair·?"
-has "and that is amber" "$(pp /repo)" $'\033[38;5;214m'
+# The hook restarts a dead helper at the next prompt or tool call, so this is not a fault yet.
+is "on, language server helper dead, restart due" "$(plain "$(pp /repo)")" "  ⇄pair·↻"
+has "and that is dim, not green" "$(pp /repo)" $'\033[2m'
 rm -f "$PPCFG/pair-programming/lsp/ps/ty/state.json"
-is "on, helper folder gone (session closed, not yet resumed)" "$(plain "$(pp /repo)")" "  ⇄pair·?"
+is "on, helper folder gone (session closed, not yet resumed)" "$(plain "$(pp /repo)")" "  ⇄pair·↻"
+ppstate '{"root":"/repo","lsp":{"ty":{"cmd":"ty server"}},"lspTries":{"ty":{"n":3}}}'
+is "on, three restarts failed" "$(plain "$(pp /repo)")" "  ⇄pair·?"
+has "and that is amber" "$(pp /repo)" $'\033[38;5;214m'
 rm -rf "$PPCFG"
 
 printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
