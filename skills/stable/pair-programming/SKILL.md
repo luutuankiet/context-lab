@@ -58,6 +58,11 @@ started. The user can type `/pair-programming resend` too. It covers
 everything since report #N started, so an edit you made yourself after it
 comes back labelled as the user's.
 
+Files a rewind put back are listed under `back to an earlier version`; the
+user undoing a change by hand looks the same. After Esc during one of your
+calls, the next note says `changed by the user, or by your own Bash call that
+was interrupted`: it cannot tell which of the two wrote a file.
+
 ## Language servers: start them without being asked
 
 The on note ends with `Language servers for this repo`: one line per language
@@ -168,12 +173,23 @@ continued session that got a new session id picks the state up from the
 session it continues, as long as both are on the same repository. Turning it
 off in the new session is final; the old one does not switch it back on.
 
+## Forks and background sessions
+
+`/fork`, and the left arrow that moves a chat to the background, both give a
+session a new id. It takes over the scope, the baseline and the language
+servers from the session it came from, and runs its own copy of each server.
+The two are independent from then on: each gets the user's edits, and `off`
+in one leaves the other on. A fork of a session that is off stays off.
+
 ## The status line
 
 The status line shows `⇄pair` in green while it is on and the session is in
 its repository, `⇄pair·off` in grey while it is off, and `⇄pair·?` in amber
 when it is on but the session has moved out of the repository or a language
-server has died. For amber, restart the server with its start line.
+server keeps failing. A grey `⇄pair·↻` means a server is not running and is
+restarted at the next prompt or tool call; nothing to do. After three failed
+restarts it turns amber, with one more try every 10 minutes: fix the cause,
+then run its start line.
 
 ## Limits worth knowing
 
