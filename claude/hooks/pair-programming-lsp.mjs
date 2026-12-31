@@ -29,6 +29,15 @@ if (!dir || !root || dashes !== '--' || !cmd.length) {
 }
 const exts = extArg === '*' ? null : new Set(extArg.split(',').map((e) => e.replace(/^\./, '')));
 const sessionFile = process.env.PP_SESSION_FILE || '';
+const ownerFile = process.env.PP_OWNER_FILE || '';
+/** True once the claude process named in the owner file is gone, e.g. its terminal was closed. */
+function orphaned() {
+  try {
+    const pid = Number(readFileSync(ownerFile, 'utf8'));
+    if (!pid) return false;
+    try { process.kill(pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; }
+  } catch { return false; }
+}
 // Settings by section name, e.g. {"ty": {...}}, for servers that need some.
 let settings = {};
 try { settings = JSON.parse(process.env.PP_LSP_SETTINGS || '{}'); } catch { /* defaults */ }
@@ -283,7 +292,7 @@ writeState(true);
     drainQueue();
   }, 150);
   setInterval(() => { // the session ended or this server was stopped (the hook removes <dir>)
-    if (!existsSync(dir) || (sessionFile && !existsSync(sessionFile))) stop(0);
+    if (!existsSync(dir) || orphaned() || (sessionFile && !existsSync(sessionFile))) stop(0);
     else if (sessionFile && existsSync(sessionFile)) { // turned off leaves {off: true}
       try { if (JSON.parse(readFileSync(sessionFile, 'utf8')).off) stop(0); } catch { /* mid-write */ }
     }

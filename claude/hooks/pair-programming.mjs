@@ -58,6 +58,7 @@ const MAX_LINES = 200;
 const STATE = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'pair-programming');
 const SESSIONS = join(STATE, 'sessions');
 const LEDGER = join(STATE, 'ledger.jsonl');
+const CAN_WRITE = /^(Bash|Write|Edit|MultiEdit|NotebookEdit|mcp__.*)$/;
 const EDIT_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 // Exercise folders (the teach-ide skill) are the user's practice, the grader's
 // runs and chat agents' scratch work: none of it is news for the main agent.
@@ -181,7 +182,7 @@ const LEDGER_MAX = 1 << 20;
 function anyoneListening() {
   try {
     const now = Date.now();
-    return readdirSync(SESSIONS).some((f) => now - statSync(join(SESSIONS, f)).mtimeMs < DAY);
+    return readdirSync(SESSIONS).some((f) => f.endsWith('.json') && now - statSync(join(SESSIONS, f)).mtimeMs < DAY);
   } catch { return false; }
 }
 
@@ -478,7 +479,7 @@ function startInstalled(sid, s) {
 
 /** What a helper needs in watch mode: the per-user bin folders, and settings for servers that skip ignored files. */
 function watchLspEnv(s, key) {
-  const env = { PATH: [process.env.PATH, ...USER_BINS].filter(Boolean).join(delimiter) };
+  const env = { PATH: [s.path, process.env.PATH, ...USER_BINS].filter(Boolean).join(delimiter) };
   if (key === 'ty') {
     // ty takes the nearest parent pyproject.toml as its project and skips what
     // git ignores there. `include` is a glob, so the folder is escaped; a
@@ -513,7 +514,7 @@ function findClaude() {
     const [bin, script = ''] = p.args;
     const isClaude = /(^|\/)claude(\.exe)?$/.test(bin) || /\/claude\/versions\//.test(bin) ||
       (/(^|\/)(node|bun)$/.test(bin) && /(^|\/)claude$|\/claude-code\//.test(script));
-    if (isClaude) return { terminal: !/^[?-]+$/.test(p.tty), chain };
+    if (isClaude) return { terminal: !/^[?-]+$/.test(p.tty), pid: p.pid, chain };
   }
   return { terminal: null, chain, ps: { status: r.status, error: r.error ? String(r.error) : null, rows: table.size, ppid: process.ppid } };
 }
@@ -546,8 +547,34 @@ function fence(text) {
   return '```diff\n' + body + '\n```';
 }
 
+const WENT_BACK = 'back to an earlier version: a rewind restored it, or the user undid the change';
+
+/**
+ * Which of these [path, blob] now hold content the file had at an earlier
+ * baseline. A rewind that restores files fires no event, so this is the only
+ * sign of it, and it looks the same as the user undoing the change by hand.
+ */
+function wentBack(s, files) {
+  const back = new Set();
+  const trees = [...new Set((s.past || []).map((b) => b.tree))].filter((t) => t !== s.tree);
+  if (!trees.length || files.length > 200) return back;
+  const ask = trees.flatMap((t) => [t, ...files.map(([path]) => `${t}:${path}`)]);
+  let ids;
+  try { ids = gitFor(s, ['cat-file', '--batch-check=%(objectname)'], undefined, ask.join('\n') + '\n').split('\n'); } catch { return back; }
+  trees.forEach((tree, t) => {
+    const row = t * (files.length + 1);
+    if (ids[row] !== tree) return; // git has cleaned this snapshot up
+    files.forEach(([path, blob], f) => {
+      const then = ids[row + 1 + f];
+      if (then === blob || (/^0+$/.test(blob) && / missing$/.test(then))) back.add(path);
+    });
+  });
+  return back;
+}
+
 /** Report what changed between the stored baseline and now, then move it. */
-function report(s, now) {
+function report(s, now, cut, again = false) {
+  const maybeYou = cut?.length ? `changed by the user, or by your own ${[...new Set(cut)].join(' or ')} call that was interrupted` : '';
   const out = [];
   const log = readLedger(s.root, s.since);
   const short = (x) => (x ? x.slice(0, 7) : 'none');
@@ -570,6 +597,9 @@ function report(s, now) {
     // left; a file whose content matches nothing there was changed by the user.
     const raw = gitFor(s, ['diff', '--raw', '--no-renames', '--no-abbrev', '-z', s.tree, now.tree]).split('\0');
     const groups = new Map();
+    const files = [];
+    for (let i = 0; i + 1 < raw.length; i += 2) files.push([raw[i + 1], raw[i].split(' ')[3]]);
+    const back = again ? new Set() : wentBack(s, files); // a resend starts from an old baseline itself
     for (let i = 0; i + 1 < raw.length; i += 2) {
       const meta = raw[i].split(' ');
       const path = raw[i + 1];
@@ -579,7 +609,8 @@ function report(s, now) {
       const match = hits.filter((e) => e.blob === blob).map((e) => e.agent);
       const label = match.length ? `edited by subagent ${[...new Set(match)].join(', ')}`
         : hits.length ? `mixed: the user and subagent ${[...new Set(hits.map((e) => e.agent))].join(', ')}`
-          : 'changed by the user (or a shell command)';
+          : back.has(path) ? WENT_BACK + (maybeYou && `, or ${maybeYou}`)
+            : maybeYou || 'changed by the user (or a shell command)';
       if (!groups.has(label)) groups.set(label, []);
       groups.get(label).push(path);
     }
@@ -603,6 +634,13 @@ function report(s, now) {
 // converts it on read.
 
 const lspRoot = (sid) => join(STATE, 'lsp', sid);
+const ownerFile = (sid) => join(lspRoot(sid), 'owner');
+/** Name the claude process these helpers belong to; they exit when it is gone. */
+function setOwner(sid) {
+  const { pid } = findClaude();
+  mkdirSync(lspRoot(sid), { recursive: true });
+  writeFileSync(ownerFile(sid), String(pid || ''));
+}
 const lspDir = (sid, key) => join(lspRoot(sid), key);
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -685,8 +723,10 @@ const dirtyFiles = (s) => (s.watch ? watchFiles(s.root).files : tryGit(s.root, [
  * Watch mode runs inside SessionStart, so it waits only for the helper itself
  * to come up; a server that fails later is reported by lspDelta.
  */
-function spawnHelpers(sid, s, entries) {
+function spawnHelpers(sid, s, entries, wait = s.watch ? 2000 : 0) {
   const out = [];
+  setOwner(sid);
+  const path = [...new Set([s.path, process.env.PATH].filter(Boolean).join(delimiter).split(delimiter))].join(delimiter);
   for (const [key, srv] of entries) {
     const dir = lspDir(sid, key);
     mkdirSync(dir, { recursive: true });
@@ -694,23 +734,23 @@ function spawnHelpers(sid, s, entries) {
       const { spawn } = require('node:child_process');
       const c = spawn(process.execPath, process.argv.slice(1), { cwd: ${JSON.stringify(s.root)}, detached: true, stdio: 'ignore' });
       c.unref();`, LSP_HELPER, dir, s.root, srv.exts, '--', ...srv.cmd.split(/\s+/)], {
-      env: { ...process.env, PP_SESSION_FILE: sessionFile(sid), ...(s.watch ? watchLspEnv(s, key) : {}) }, stdio: 'ignore', timeout: 5000,
+      env: { ...process.env, PATH: path, PP_OWNER_FILE: ownerFile(sid), PP_SESSION_FILE: sessionFile(sid), ...(s.watch ? watchLspEnv(s, key) : {}) }, stdio: 'ignore', timeout: 5000,
     });
     out.push({ key, srv, dir, ok: false, why: child.error ? `could not start the helper: ${child.error.message}` : '' });
   }
-  const deadline = Date.now() + (s.watch ? 2000 : 10000);
+  const deadline = Date.now() + (wait || 10000);
   for (;;) {
     let waiting = false;
     for (const r of out) {
       if (r.why || r.ok) continue;
       const st = readJson(join(r.dir, 'state.json'));
-      if (st && (st.ready || (s.watch && st.pid && !st.error))) r.ok = true;
+      if (st && (st.ready || (wait && st.pid && !st.error))) r.ok = true;
       else if (st && st.error) r.why = st.error;
       else waiting = true;
     }
     if (!waiting) break;
     if (Date.now() > deadline) {
-      for (const r of out) if (!r.ok && !r.why) r.why = s.watch ? 'its helper did not start' : 'the server did not answer within 10 seconds';
+      for (const r of out) if (!r.ok && !r.why) r.why = wait ? 'its helper did not start' : 'the server did not answer within 10 seconds';
       break;
     }
     pause(150);
@@ -737,6 +777,8 @@ function startLsp(sid, spec) {
   exts = exts || LSP_EXTS[key] || '*';
   stopLsp(sid, s, key); // starting a server again replaces it
   const srv = { cmd: words.join(' '), exts };
+  if (!process.env.CLAUDE_JOB_DIR || !s.path) s.path = process.env.PATH; // a fork in the background may lack it
+  if (s.lspTries) delete s.lspTries[key];
   const [r] = spawnHelpers(sid, s, [[key, srv]]);
   if (!r.ok) {
     saveSession(sid, s);
@@ -814,43 +856,89 @@ function lspDelta(sid, s, seen) {
 // A session that is closed, killed, continued (`claude -c`) or resumed keeps
 // pair programming on. SessionEnd stops the helpers but keeps the state file;
 // SessionStart re-arms it. A continued session can get a new session id: then
-// the old one is found in the first bytes of the new transcript, which carries
-// it as "session_id":"<id>" in copied rows and as a path to <id>.jsonl in the
-// compact summary. The baseline is never moved here, so edits made while the
+// the old one is found in the daemon's job record, or in the first bytes of the
+// new transcript: its `derived-from` row, else the replies copied from the old
+// session, else the path to <id>.jsonl in the compact summary. The baseline is never moved here, so edits made while the
 // session was closed arrive as the usual diff with the next note.
 
 const PARENT_SCAN = 256 << 10;
-const SESSION_ID = /"session_?[iI]d"\s*:\s*"([0-9a-f-]{36})"|\/([0-9a-f-]{36})\.jsonl/g;
+const TRANSCRIPT_PATH = /\/([0-9a-f-]{36})\.jsonl/g;
 
-/** Session ids named in the first PARENT_SCAN bytes of a transcript, in order. */
-function transcriptIds(path) {
-  let text = '';
+/** The first PARENT_SCAN bytes of a transcript, or ''. */
+function headOf(path) {
   try {
     const fd = openSync(path, 'r');
     try {
       const buf = Buffer.alloc(PARENT_SCAN);
-      text = buf.toString('utf8', 0, readSync(fd, buf, 0, PARENT_SCAN, 0));
+      return buf.toString('utf8', 0, readSync(fd, buf, 0, PARENT_SCAN, 0));
     } finally { closeSync(fd); }
-  } catch { return []; }
-  const ids = [];
-  for (const m of text.matchAll(SESSION_ID)) {
-    const id = m[1] || m[2];
-    if (!ids.includes(id)) ids.push(id);
-  }
-  return ids;
+  } catch { return ''; }
 }
 
 /**
- * The session this one continues: named in its transcript, pair programming on,
+ * The direct parent Claude Code recorded for this session: the last entry of
+ * its last `derived-from` row. '' when there is no such row, null after /clear,
+ * which starts fresh on purpose.
+ */
+function derivedParent(sid, path) {
+  let entry = null;
+  for (const line of headOf(path).split('\n')) {
+    if (!line.includes('"derived-from"')) continue;
+    try {
+      const row = JSON.parse(line);
+      if (row.type === 'derived-from' && row.sessionId === sid) entry = (row.sessions || []).at(-1) || entry;
+    } catch { /* a row cut at the scan limit, or a quote of one */ }
+  }
+  if (entry?.via === 'clear') return null;
+  return String(entry?.id || '');
+}
+
+/**
+ * Sessions this one was copied from, nearest first: the replies copied from a
+ * parent carry its id as `requestSessionId`, and a compact summary names its
+ * transcript. Not `session_id`: after /clear new replies keep the old one there.
+ */
+function transcriptIds(path) {
+  const ids = [];
+  for (const line of headOf(path).split('\n')) {
+    if (!line.includes('"requestSessionId"') && !line.includes('"isCompactSummary"')) continue;
+    let row;
+    try { row = JSON.parse(line); } catch { continue; } // cut at the scan limit
+    if (row.type === 'assistant' && row.requestSessionId) ids.unshift(String(row.requestSessionId));
+    else if (row.isCompactSummary) ids.unshift(...[...line.matchAll(TRANSCRIPT_PATH)].map((m) => m[1]));
+  }
+  return [...new Set(ids)];
+}
+
+/**
+ * The parent the daemon recorded for a background session, or ''. The first
+ * left arrow in a chat moves it to a new session id, and nothing else names the
+ * old one until after the first prompt. The folder is named after the session
+ * it was made for: after /clear, or in a claude started from that session's
+ * shell, the id differs and the record is not about this session.
+ */
+function jobParent(sid) {
+  const dir = process.env.CLAUDE_JOB_DIR;
+  if (!dir || basename(dir) !== sid.slice(0, 8)) return '';
+  const job = readJson(join(dir, 'state.json'));
+  return String(job?.movedFromSessionId || job?.forkParentSessionId || '');
+}
+
+/**
+ * The session this one continues: named in its job record or transcript, pair programming on,
  * and on the same repository. The repo check matters: a transcript also names
  * the session that made a worktree, and that one is not a parent.
  */
 function findParent(sid, transcript, cwd) {
-  if (!transcript) return '';
   let root = null;
-  for (const id of transcriptIds(transcript)) {
+  if (existsSync(clearFile(sid))) return '';
+  const direct = jobParent(sid) || derivedParent(sid, transcript);
+  if (direct === null) return '';
+  // A direct parent with saved state decides alone: turned off there means off here.
+  for (const id of direct && rawSession(direct) ? [direct] : transcriptIds(transcript)) {
     if (id === sid) continue;
     const s = loadSession(id);
+    if (!s && (rawSession(id) || existsSync(clearFile(id)))) return ''; // off there means off here
     if (!s) continue;
     if (s.watch) { // the folder need not be a repository; a headless run must not take it over
       if (inside(realDir(cwd), s.root) && claudeHasTerminal() !== false) return id; // null: trusted, see sessionStart
@@ -864,8 +952,9 @@ function findParent(sid, transcript, cwd) {
 
 /** Save a parent's state under this session id, with its own copy of a watch snapshot. */
 function adopt(sid, parent, s) {
-  delete s.lspSeen;
+  for (const k of ['lspSeen', 'lspTries', 'running']) delete s[k];
   mkdirSync(SESSIONS, { recursive: true });
+  rewindToFork(sid, s);
   if (s.watch) {
     cpSync(watchDir(parent), watchDir(sid), { recursive: true, force: true });
     Object.assign(s, { gitDir: watchDir(sid), index: join(watchDir(sid), 'pp-index') });
@@ -879,7 +968,6 @@ function inherit(sid, ev) {
   if (!parent) return '';
   const s = loadSession(parent);
   adopt(sid, parent, s);
-  if (ev.source !== 'fork') stopLsp(parent, null); // a fork's parent may still be running
   return parent;
 }
 
@@ -887,24 +975,22 @@ function inherit(sid, ev) {
 function resume(sid, s, parent) {
   if (s.watch && !realDir(s.root)) return `pair-programming: the watched folder ${s.root} is gone, so nothing is reported.`;
   if (s.watch && !existsSync(s.gitDir)) return turnOnWatch(sid, s.root, { tutor: !s.plain }); // snapshot lost: start over
-  const dead = Object.entries(lspServers(s)).filter(([key]) => {
-    const st = readJson(join(lspDir(sid, key), 'state.json'));
-    return !(st && st.pid && !st.error && alive(st.pid));
-  });
+  setOwner(sid);
+  const dead = Object.entries(lspServers(s)).filter(([key]) => !serverAlive(sid, key));
   const lines = [];
   if (dead.length) {
     for (const [key] of dead) stopLsp(sid, null, key);
     s.lspSeen = dead.reduce((l, [key]) => dropSeen(l, key), s.lspSeen || []);
     for (const r of spawnHelpers(sid, s, dead)) {
       if (r.ok) {
+        if (s.lspTries) delete s.lspTries[r.key];
         lines.push(`- \`${r.srv.cmd}\`: restarted${s.watch ? '' : ', ready'}.`);
         enqueue(sid, s, dirtyFiles(s), [r.key]);
       } else {
-        delete s.lsp[r.key];
+        s.lspTries = { ...s.lspTries, [r.key]: { n: HEAL_TRIES, at: Date.now() } };
         lines.push(`- \`${r.srv.cmd}\` did not restart: ${r.why}. Fix it, then run \`: pair-programming lsp ${r.srv.cmd}\`.`);
       }
     }
-    if (!Object.keys(s.lsp).length) { delete s.lsp; delete s.lspSeen; }
   }
   saveSession(sid, s);
   const ref = s.watch ? '' : tryGit(s.root, ['symbolic-ref', '-q', '--short', 'HEAD']) || '(detached)';
@@ -922,6 +1008,9 @@ function sessionStart(sid, ev) {
   if (process.env.CLAUDE_ENV_FILE) {
     try { appendFileSync(process.env.CLAUDE_ENV_FILE, `unset ${WATCH_VAR}\n`); } catch { /* the terminal check remains */ }
   }
+  // A background session has the environment of whichever terminal started the
+  // daemon, so the variable is not about it.
+  if (process.env.CLAUDE_JOB_DIR) return startSaved(sid, ev);
   // false = a claude proven to have no terminal: headless, or started from an
   // agent's shell, which inherits the variable. Not meant for it. null = the
   // owner was not found in ps; the variable is trusted then, because a launcher
@@ -954,10 +1043,7 @@ function sessionStart(sid, ev) {
       return ev.source === 'compact' ? '' : `pair-programming stays off: it was turned off in this session. ${byHand}`;
     }
     if (saved) {
-      if (parent) {
-        adopt(sid, parent, saved);
-        if (ev.source !== 'fork') stopLsp(parent, null);
-      }
+      if (parent) adopt(sid, parent, saved);
       const other = saved.root !== root && ev.source !== 'compact' ? `It keeps the scope saved with this session, not ${root}. ${byHand}` : '';
       return both(resume(sid, saved, parent), other);
     }
@@ -968,12 +1054,81 @@ function sessionStart(sid, ev) {
 /** Re-arm what this session, or the one it continues, had saved. */
 function startSaved(sid, ev) {
   let parent = '';
+  if (ev.source === 'clear') { // nothing written later may tie it to the old session
+    mkdirSync(SESSIONS, { recursive: true });
+    writeFileSync(clearFile(sid), '');
+  }
   if (!existsSync(sessionFile(sid))) { // an "off" marker counts: it blocks inheriting
+    if (ev.source === 'fork') {
+      mkdirSync(SESSIONS, { recursive: true });
+      writeFileSync(forkFile(sid), JSON.stringify({ at: Date.now() }));
+    }
     parent = inherit(sid, ev);
     if (!parent) return '';
   }
   const s = loadSession(sid);
   return s ? resume(sid, s, parent) : '';
+}
+
+// ---------- forks ----------
+//
+// A fork's parent is usually still open, so nothing here ever stops a parent's
+// servers: SessionEnd does that for a session that ends, and each helper exits
+// by itself once the claude process that owns it is gone.
+
+const BASELINES = 40;
+const forkFile = (sid) => join(SESSIONS, `${sid}.fork`);
+const clearFile = (sid) => join(SESSIONS, `${sid}.clear`);
+
+/** Remember the baseline before it moves, so a fork can start from the one its context had. */
+function keepBaseline(s, before) {
+  if (before.tree === s.tree && before.head === s.head) return;
+  s.past = [...(s.past || []), { ...before, until: Date.now() }].slice(-BASELINES);
+}
+
+/**
+ * A fork finds its parent only at its first prompt, and the parent may have
+ * been told about edits in between. Start from the baseline at the fork.
+ */
+function rewindToFork(sid, s) {
+  const at = readJson(forkFile(sid))?.at;
+  const then = at && (s.past || []).find((b) => b.until > at);
+  if (then) Object.assign(s, { tree: then.tree, head: then.head, ref: then.ref, since: then.since });
+  delete s.past;
+  rmSync(forkFile(sid), { force: true });
+}
+
+// ---------- restarting a dead server ----------
+//
+// A live session has no SessionStart to restart a server that died, so every
+// prompt and tool call checks. Three tries, then one every HEAL_EVERY: a server
+// that keeps crashing must not slow each call. The statusline reads lspTries.
+
+const HEAL_TRIES = 3;
+const HEAL_EVERY = 600e3;
+
+const serverAlive = (sid, key) => {
+  const st = readJson(join(lspDir(sid, key), 'state.json'));
+  return Boolean(st && st.pid && !st.error && alive(st.pid));
+};
+
+function heal(sid, s) {
+  const now = Date.now();
+  const due = [];
+  for (const [key, srv] of Object.entries(lspServers(s))) {
+    const t = s.lspTries?.[key];
+    if (serverAlive(sid, key)) {
+      if (t && now - t.at > HEAL_EVERY) delete s.lspTries[key];
+      continue;
+    }
+    if (t && t.n >= HEAL_TRIES && now - t.at < HEAL_EVERY) continue;
+    s.lspTries = { ...s.lspTries, [key]: { n: (t?.n || 0) + 1, at: now } };
+    due.push([key, srv]);
+  }
+  if (!due.length) return;
+  saveSession(sid, s); // counted before trying: a hook killed at its timeout still counts
+  for (const [key] of due) killHelper(lspDir(sid, key));
+  for (const r of spawnHelpers(sid, s, due, 2000)) if (r.ok) enqueue(sid, s, dirtyFiles(s), [r.key]);
 }
 
 // ---------- events ----------
@@ -1049,6 +1204,10 @@ function handle(ev) {
 
   const s = loadSession(sid);
   if (!s) return '';
+  if (s.lsp && event !== 'PostToolUse') heal(sid, s);
+  const before = { tree: s.tree, head: s.head, ref: s.ref, since: s.since };
+  const cut = event === 'PostToolUseFailure' && ev.is_interrupt; // Esc: the next prompt reports what it left
+  if (cut) return '';
   const now = snapshot(s);
   if (s.lsp && now.tree !== s.tree) { // anyone's edit, the main agent's included, gets checked
     const changed = s.watch
@@ -1059,14 +1218,20 @@ function handle(ev) {
   let text = '';
   let note = '';
   if (event === 'UserPromptSubmit' || event === 'PreToolUse') {
-    text = numbered(s, now);
+    text = numbered(s, now, event === 'UserPromptSubmit' && Object.values(s.running || {}));
+    if (event === 'UserPromptSubmit') delete s.running;
+    else if (CAN_WRITE.test(tool) && ev.tool_use_id) s.running = { ...s.running, [ev.tool_use_id]: tool };
     if (event === 'UserPromptSubmit') note = onNote(s, Boolean(text));
     if (s.lsp) {
       const [errs, seen] = lspDelta(sid, s, s.lspSeen || []);
       s.lspSeen = seen;
       if (errs) text = text ? `${text}\n\n${errs}` : errs;
     }
-  } else Object.assign(s, now, { since: Date.now() }); // PostToolUse: absorb own edit
+  } else { // PostToolUse, or a tool that failed: absorb own edit
+    Object.assign(s, now, { since: Date.now() });
+    if (s.running) delete s.running[ev.tool_use_id];
+  }
+  keepBaseline(s, before);
   saveSession(sid, s);
   return [note, resumed, text].filter(Boolean).join('\n\n');
 }
@@ -1082,9 +1247,9 @@ function handle(ev) {
 // itself made after report N comes back labelled as the user's.
 
 /** report(), numbered, keeping the baseline it started from for `resend`. */
-function numbered(s, now) {
+function numbered(s, now, cut) {
   const before = { tree: s.tree, head: s.head, ref: s.ref, since: s.since };
-  const text = report(s, now);
+  const text = report(s, now, cut);
   if (!text) return '';
   const n = (s.reports || 0) + 1;
   s.reports = n;
@@ -1118,7 +1283,7 @@ function resend(sid) {
   const { n } = s.last;
   Object.assign(s, { tree: s.last.tree, head: s.last.head, ref: s.last.ref, since: s.last.since });
   const now = snapshot(s);
-  const text = report(s, now);
+  const text = report(s, now, null, true);
   saveSession(sid, s);
   if (!text) return `pair-programming: report #${n} has nothing left to show; the files are back where they were before it.`;
   return text.replace(/^pair-programming: changes in/, `pair-programming report #${n}, sent again: changes in`) +

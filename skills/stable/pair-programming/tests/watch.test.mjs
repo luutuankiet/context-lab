@@ -145,7 +145,7 @@ test('compact and resume keep the saved state and its baseline', () => {
 test('a continued session with a new id takes the state over, baseline included', () => {
   const from = '11111111-1111-4111-8111-111111111111';
   const transcript = join(base, 't.jsonl');
-  writeFileSync(transcript, `{"session_id":"${from}"}\n`);
+  writeFileSync(transcript, `{"type":"assistant","requestSessionId":"${from}"}\n`);
   start('startup', { sid: from });
   appendFileSync(join(ex, 'ex.py'), 'between = 1\n');
   assert.equal(start('resume', { sid: 's8', watch: undefined, ps: 'headless', transcript_path: transcript }), '', 'not by a headless run');

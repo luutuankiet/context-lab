@@ -167,8 +167,8 @@ const transcript = (name, parent) => {
   const p = join(config, `${name}.jsonl`);
   writeFileSync(p, [
     JSON.stringify({ type: 'system', subtype: 'compact_boundary', sessionId: name }),
-    JSON.stringify({ type: 'user', message: `read the full transcript at: /x/projects/r/${parent}.jsonl` }),
-    `{"type":"user","session_id":"${parent}","cwd":"${repo}"}`,
+    JSON.stringify({ type: 'user', isCompactSummary: true, message: `read the full transcript at: /x/projects/r/${parent}.jsonl` }),
+    `{"type":"assistant","requestSessionId":"${parent}","cwd":"${repo}"}`,
   ].join('\n') + '\n');
   return p;
 };

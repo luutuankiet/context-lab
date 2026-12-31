@@ -79,6 +79,18 @@
           }
         ]
       }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/claude/hooks/pair-programming.mjs\"",
+            "timeout": 15
+          }
+        ]
+      }
     ]
   }
 }
