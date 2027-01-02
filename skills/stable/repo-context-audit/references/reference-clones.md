@@ -68,8 +68,8 @@ from inside a clone. A clone is never a promotion target and is never committed 
 
 ## When a clone counts as cache
 
-Only with no unpushed commits, no stash, and a clean `git status`. Anything else goes
-on the menu like any other file, because deleting the clone would lose that work.
+Only with no unpushed commits, no stash, and a clean `git status`. For
+anything else ask the operator first, because deleting the clone would lose that work.
 Gitignored files are not covered by this check.
 
 ## When a rebuild fails
@@ -78,8 +78,7 @@ A rewritten-away revision and lost access both exit `128`, and an agent cannot t
 expired login from withdrawn permission. So stop and report:
 
 - Never substitute the latest revision for a citation.
-- Never delete a clone on its own; ask the operator on the menu whether permission has
-  ended.
+- Never delete a clone on its own; ask the operator whether permission has ended.
 - A citation that can no longer be resolved stays as history.
 
 An old clone keeps a revision after upstream rewrites it away, and may be the last

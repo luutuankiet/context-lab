@@ -57,7 +57,7 @@ The credential sits under an ignored directory **and** is a dotfile, so neither
 `--hidden` closes most of the gap, which is exactly what makes it dangerous — it
 looks like the fix.
 
-An agent using default tools writes a confident, well-toned menu **from half the
+An agent using default tools writes confident, well-toned pages **from half the
 directory** and never learns the rest exists. **The moment enumeration is not raw,
 this route degrades to bare convention.** Re-derive the count yourself; do not
 trust a number you were handed. Use `rg`, not `grep` — the reason is in the header
@@ -77,7 +77,7 @@ are everything else:
 | source | becomes | note |
 |---|---|---|
 | **the activity / work log** | **delete**, after extracting live findings to issues or pages | once the artifacts are committed, `git log` *is* the archive. Usually the largest file, and it almost entirely goes. |
-| **the inbox** | **issues**, one per live item | expect fully-diagnosed bugs complete with proposed fixes in here — filed as private by default rather than by judgement. That class is straightforwardly an issue each. |
+| **the inbox** | **issues**, one per live item, opened only after the operator agrees | expect fully-diagnosed bugs complete with proposed fixes in here — filed as private by default rather than by judgement. That class is straightforwardly an issue each. |
 | **the brief / project file** | the current-work parts → the tracker as one epic; the standing goal → the always-loaded **contract** | per-epic state belongs in the tracker, not in a file |
 | **the architecture file** | the durable model → the **contract**, inside its budget; everything else → **`docs/architecture/`**, one page per area | usually the second-largest file. The budget forces the split; do not let the whole file become one page by default. |
 | **a fact with a symptom** — something someone would observe going wrong | **`docs/traps/`**, filed under the symptom verbatim | wherever it was found. A trap only mentioned in passing still fires. |
@@ -90,13 +90,12 @@ Measured on one full conversion: **888 KB of notes became 8 pages and 3 issues**
 and the always-resident context fell from ~28 KB to 3.2 KB. Most content is
 delete, and that is the expected outcome, not a failure of nerve.
 
-## 3. Present the menu, then stop
+## 3. Record the sort, then carry on
 
-Two columns of substance: **which sources**, and **which documents they would
-become**. Sources alone would let the interesting decision — whether a 62-entry
-log becomes one dense page or four addressable ones — be made without the human.
-The collapse rule and the one-approval rule are in the authority block of
-`SKILL.md` and are in force here.
+Keep two columns for the report: **which sources**, and **which documents they
+became**. Sources alone would hide the interesting decision, such as whether a
+62-entry log became one dense page or four addressable ones. Do not wait for
+approval. Ask only when it is ambiguous which place a fact belongs.
 
 ## 4. Report shape violations
 
@@ -146,13 +145,16 @@ prose is small and the leak vocabulary is finite and known.
 The check is **non-blocking by design**. Naming a host as inline evidence is a
 style call, not a privacy one — and this format asks for inline evidence
 everywhere else, so a check that refuses would be arguing with the format. Report
-the hits with line numbers and let the human decide. This covers this check only;
+the hits with line numbers, and fix each one the leak rule in
+[where-to-write.md](where-to-write.md) covers. This covers this check only;
 an outbound gate that blocks known `.env` values at the push boundary is a separate
 control.
 
-## 8. Then the human reads
+## 8. Then read it yourself
 
-Gate 2 ends with a human reading the prose, not with a green checkmark.
+Gate 2 ends with you reading the prose against the leak rule, not with a green
+checkmark. Nobody reads it between you and the commit. A fact you are unsure about
+goes to the private project, and the report says so.
 
 ## Credentials
 
@@ -170,5 +172,5 @@ boundary.
 
 ## After
 
-The source directory has no further role. Deleting it is the human's call;
-nothing here depends on keeping it.
+Report in the shape `SKILL.md` names. The source directory has no further role, but
+**ask before deleting it**; nothing here depends on keeping it.

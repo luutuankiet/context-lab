@@ -31,7 +31,7 @@ both. Hydrate a ticket before quoting it to the operator.
 | a stable identifying value: client, repo, host, URL | `.env`, one value per key |
 | a harmless setting | somewhere else, because `.env` would block it |
 | an API key or password | the operator's shell profile or secret store, because a credential is not an identifier |
-| a value that needs judgement, or is too short or too common to match safely | not `.env` as a rule; reword it where it appears, and review it in the menu |
+| a value that needs judgement, or is too short or too common to match safely | not `.env` as a rule; reword it where it appears, and name it in the report |
 | what a key means | `.env.example` only |
 
 A machine name is the one deliberate exception for common words: it stays in `.env`
@@ -44,8 +44,8 @@ never as a prose description and never with a role beside it.** Use `${KEY}` whe
 directly follows it. An agent resolves it with `envscan hydrate`, so it never has to
 rebuild the meaning from context. General terms such as "client repos" stay as words.
 
-The scanner matches values, so it cannot recognise a prose stand-in. This rule and the
-menu review are the only controls on one.
+The scanner matches values, so it cannot recognise a prose stand-in. This rule and your
+own reading of the text before you write it are the only controls on one.
 
 In a shell, an unquoted or double-quoted `$KEY` expands, usually to blank, because
 `.env` is never sourced. Post through a body file or a literal heredoc.

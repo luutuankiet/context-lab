@@ -3,23 +3,22 @@
 Some context is not ready to publish: client work still being planned, a decision
 agreed only internally, a study nobody has signed off. It still has to survive
 the session. It lives in a **project**: a plain folder at `tmp/projects/<slug>/`
-inside whatever repository the session is in, ignored by git, never committed.
+under **home**, ignored by git, never committed. Home is the highest parent folder
+with agent docs, so a session started deep inside a nested clone still finds the
+same projects: [where-to-write.md](where-to-write.md).
 
 Enter this route when the operator asks for it, or when you judge that what the
 session learned belongs to such a piece of work and not to the repository's
 published pages. The scanner does not send you here and its state does not change.
 
-## No menu inside the folder
+## What the folder's edge means
 
-**Inside `tmp/projects/` you write at your own discretion, without a menu and
-without approval.** Nothing in the folder leaves the machine, so there is no
-decision for a human to make before the write. Afterwards, report briefly: what
-you wrote, and what you left alone.
+**Nothing in the folder leaves the machine**, so the leak rule does not apply inside
+it. Write, then report briefly: what you wrote, and what you left alone.
 
-The exemption ends at the folder's edge. Anything written outside
-`tmp/projects/`, including a published page that draws on a project, goes through
-the menu in `SKILL.md` as usual. **Never copy a file or a value out of a project
-into a published page.** Rewrite it in the published page's own terms.
+Outside `tmp/projects/` the leak rule applies to every write, including a published
+page that draws on a project. **Never copy a file or a value out of a project into a
+published page.** Rewrite it in the published page's own terms.
 
 ## 1. Reuse before you create
 
@@ -30,7 +29,11 @@ into a published page.** Rewrite it in the published page's own terms.
 
 Each row is the slug, the date of the newest file in the project, the file count
 and the first line of its scope. If a project's topic matches the work in hand,
-use it. Create a new one only when none does.
+use it. When several match, ask which. Create a new one only when none does and the
+work clearly is one piece with a name; otherwise ask.
+
+Both commands use home's projects from any folder below it. `--repo <folder>` names
+another.
 
 ## 2. Create one
 
@@ -48,7 +51,8 @@ tmp/projects/<slug>/CLAUDE.md    one line: @AGENTS.md
 tmp/projects/<slug>/AGENTS.md    a skeleton ending in the wrap-up block
 ```
 
-It refuses a slug that exists. Do not run `git init` in a project: it is a plain
+It refuses a slug that exists, and it refuses in a repository that is not ours unless
+an ignored `tmp/projects/` is already there. Do not run `git init` in a project: it is a plain
 folder.
 
 Now fill in `AGENTS.md` above the block: what the project is, in a paragraph a

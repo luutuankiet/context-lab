@@ -26,9 +26,22 @@ An empty list is a legitimate outcome. Say so and stop.
 
 [sort-and-ladder.md](sort-and-ladder.md), over this session's findings only.
 
+Then give each finding its place, by [where-to-write.md](where-to-write.md):
+
+- a fact about this repository goes in this repository
+- a fact about a client, or about a project that has a folder under home's
+  `tmp/projects/`, goes in that project, by [route-private.md](route-private.md)
+- a fact about another tool of ours goes in that tool's repository, and only if it is
+  about the tool itself
+
+A session often has findings for more than one place. Ask only about a finding that
+fits no place, or several.
+
 ## 3. Write, and regenerate
 
-Formats are [page-formats.md](page-formats.md). Then:
+Write without asking, after applying the leak rule in
+[where-to-write.md](where-to-write.md). Formats are
+[page-formats.md](page-formats.md). Then, in each place you wrote:
 
 ```sh
 <the repo's index generator>
@@ -36,7 +49,8 @@ Formats are [page-formats.md](page-formats.md). Then:
 
 ## 4. Report
 
-In the shape `SKILL.md` names. If the always-loaded file grew, say by how much.
+In the shape `SKILL.md` names, with the place of each fact. Ask before opening an
+issue. If the always-loaded file grew, say by how much.
 
 ## What this pass is not
 

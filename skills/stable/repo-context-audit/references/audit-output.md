@@ -1,7 +1,7 @@
 # Reading the scanner
 
-`scripts/audit.sh` runs eight filesystem checks and prints a state, two flags and
-a route. It writes nothing and it never asks a model anything, so its output is
+`scripts/audit.sh` runs eight filesystem checks and prints a state, two flags,
+where facts go, and a route. It writes nothing and it never asks a model anything, so its output is
 the same on every run against the same tree.
 
 ```
@@ -15,7 +15,7 @@ audit.sh [--repo DIR] [--stale-days N] [--notes-dir NAME]...
 | 1 | the always-loaded import | no `CLAUDE.md` containing `@AGENTS.md` |
 | 2 | the contract file and its seam | no `AGENTS.md`, or no `<!-- Standard block.` marker in it |
 | 3 | the collections | `docs/architecture`, `docs/traps`, `docs/reference` or `docs/adr` is missing or empty |
-| 4 | the generated index | the repo's own generator says `--check` is stale |
+| 4 | the generated index | the generator says `--check` is stale: the repo's own in a repo that is ours, the shipped one anywhere else |
 | 5 | the emitted skills | either `.claude/skills/` index skill is absent, or its generated block is empty |
 | 6 | orphan pages | a top-level `docs/*.md` carries no `title:`/`summary:`, so no collection claims it |
 | 7 | stale dates | a page's `verified:` is missing, unparseable, or older than the threshold |
@@ -60,6 +60,22 @@ as one, and the operator would learn to ignore the scanner.
 The scanner prints the state route as `route:` and any flag routes as `then:`, in
 the order to run them.
 
+## Where facts go
+
+| line | says |
+|---|---|
+| `home` | the highest parent folder with agent docs, or `this folder` |
+| `this repo` / `this folder` | ours, not ours, no git remote, or a private project |
+| `write` | whether facts may be written here, at home, only in an existing private project, or nowhere |
+| `note` | only when no owners are configured: the command that lists one |
+
+Home's private projects follow, one row each. **When the `write` line rules this repo
+out, the route is always [where-to-write.md](where-to-write.md)**, whatever the state
+and flags say, so a repo that is not ours is never set up or repaired. If home can
+take the facts, `then:` gives the command that scans home.
+
+In a repo that is not ours the scanner runs none of that repo's code.
+
 ## The frontmatter block
 
 When check 6 or 7 fails, the scanner prints the frontmatter keys **for the
@@ -84,5 +100,5 @@ its normal state for a while, not a fault. See
 - **Whether a fact is true.** `verified:` dates are compared to today, not to the
   code. Only a human re-reading the running code can do that.
 - **Contents of a notes directory.** Check 8 counts bytes and files. It never
-  opens one, because opening one is Gate 1 of `route-promote.md` and it happens
-  after a human has seen the menu.
+  opens one, because opening one is Gate 1 of `route-promote.md`, which starts from
+  a raw listing.
