@@ -557,5 +557,8 @@ for args in "--init delta" "--reindex"; do
 done
 
 echo
+"$HERE/old-tmp.sh" && ok "old-tmp.sh: its own suite" || no "old-tmp.sh: its own suite, see above"
+
+echo
 echo "======== $pass passed, $fail failed"
 [[ $fail -eq 0 ]]
