@@ -10,6 +10,11 @@
 # to publish. It uses the same layout as a repo root, built lazily, so audit.sh
 # and gen-docs-index.sh work on it with --repo tmp/projects/SLUG.
 #
+# Without --repo the projects are those of the home folder: the highest folder at
+# or above this one that holds an AGENTS.md or CLAUDE.md. Failing that, the git
+# repository. In a repository that is not ours (ownership.sh), --init and
+# --reindex work only if tmp/projects/ is already there and ignored.
+#
 # The listing writes nothing. Each row is the slug, the date of the newest file
 # anywhere in the project, the file count, and the first line of its scope,
 # taken from README.md or else AGENTS.md.
@@ -28,6 +33,8 @@
 set -euo pipefail
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=ownership.sh
+. "$HERE/ownership.sh"
 
 REPO=""
 MODE=list
@@ -46,7 +53,7 @@ while [ $# -gt 0 ]; do
                if [ $# -gt 0 ]; then
                  case "$1" in -*) ;; *) SLUG="$1"; shift ;; esac
                fi ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
     *)         echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -56,10 +63,17 @@ case "$SINCE" in
 esac
 
 if [ -z "$REPO" ]; then
-  REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+  REPO="$(find_home . || git rev-parse --show-toplevel 2>/dev/null || pwd)"
 fi
-REPO="$(cd -- "$REPO" && pwd)"
+REPO="$(cd -P -- "$REPO" && pwd -P)"
 ROOT="$REPO/tmp/projects"
+OWN="$(ownership "$REPO")"; OWN="${OWN%% *}"
+
+if [ "$MODE" != list ] && [ "$OWN" = theirs ] && ! private_ready "$REPO"; then
+  echo "$REPO is not ours and has no ignored tmp/projects/; nothing was written." >&2
+  echo "If it is ours: git config --global --add context.owner <owner>" >&2
+  exit 1
+fi
 
 # ---------------------------------------------------------------- helpers ---
 
@@ -163,7 +177,7 @@ if [ "$MODE" = init ]; then
 
   ignore_guard
 
-  if [ -x "$REPO/scripts/gen-docs-index.sh" ]; then
+  if [ "$OWN" != theirs ] && [ -x "$REPO/scripts/gen-docs-index.sh" ]; then
     GENCMD="scripts/gen-docs-index.sh --repo tmp/projects/$SLUG"
   else
     GENCMD="gen-docs-index.sh --repo tmp/projects/$SLUG"
@@ -191,8 +205,8 @@ if [ "$MODE" = init ]; then
       }' "$BLOCK"
   } > "$P/AGENTS.md"
 
-  echo "created tmp/projects/$SLUG/CLAUDE.md"
-  echo "created tmp/projects/$SLUG/AGENTS.md"
+  echo "created $P/CLAUDE.md"
+  echo "created $P/AGENTS.md"
   exit 0
 fi
 

@@ -6,7 +6,9 @@
 #
 # No model is involved and nothing is written. Every check is a file test, a
 # grep for a marker, or an arithmetic date comparison. The output is the whole
-# interface: a state, two orthogonal flags, and the route to read next.
+# interface: where facts go, a state, two orthogonal flags, and the route to read
+# next. Nothing belonging to the scanned repo is run unless the repo is ours
+# (ownership.sh).
 #
 # State is an ORDERED GATE, not a set:
 #
@@ -23,6 +25,8 @@
 set -euo pipefail
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=ownership.sh
+. "$HERE/ownership.sh"
 
 REPO=""
 STALE_DAYS=180
@@ -33,15 +37,20 @@ while [ $# -gt 0 ]; do
     --repo)       REPO="$2"; shift 2 ;;
     --stale-days) STALE_DAYS="$2"; shift 2 ;;
     --notes-dir)  EXTRA_NOTES="$EXTRA_NOTES $2"; shift 2 ;;
-    -h|--help)    sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help)    sed -n '2,24p' "$0"; exit 0 ;;
     *)            echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
 if [ -z "$REPO" ]; then
-  REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+  # Outside git, the home folder is the nearest thing to a repo root.
+  REPO="$(git rev-parse --show-toplevel 2>/dev/null || find_home . || pwd)"
 fi
-REPO="$(cd -- "$REPO" && pwd)"
+REPO="$(cd -P -- "$REPO" && pwd -P)"
+
+OWN="$(ownership "$REPO")"; OWNER="${OWN#* }"; OWN="${OWN%% *}"
+WHERE="$(where_to_write "$REPO")"; TARGET="${WHERE#* }"; WHERE="${WHERE%% *}"
+HOME_DIR="$(find_home "$REPO")" || HOME_DIR="$REPO"
 
 # Directory names that hold agent working notes. Name-based on purpose: "every
 # ignored directory containing markdown" also matches build output, vendored
@@ -184,7 +193,8 @@ elif ! grep -Fq "$BEGIN_MARK" "$REPO/docs/README.md" \
   || ! grep -Fq "$END_MARK"   "$REPO/docs/README.md"; then
   C4=FAIL; note 4 "docs/README.md carries no generated-index markers"
 else
-  if [ -x "$REPO/scripts/gen-docs-index.sh" ]; then
+  # The repo's own generator is its code, so it runs only in a repo that is ours.
+  if [ "$OWN" = ours ] && [ "$WHERE" = repo ] && [ -x "$REPO/scripts/gen-docs-index.sh" ]; then
     genlabel="scripts/gen-docs-index.sh --check"
     if (cd "$REPO" && ./scripts/gen-docs-index.sh --check >/dev/null 2>&1); then
       note 4 "current, per $genlabel"
@@ -196,7 +206,7 @@ else
     if "$HERE/gen-docs-index.sh" --check --repo "$REPO" >/dev/null 2>&1; then
       note 4 "current, per $genlabel"
     else
-      C4=FAIL; note 4 "stale, and the repo has no generator of its own"
+      C4=FAIL; note 4 "stale, per $genlabel"
     fi
   fi
 fi
@@ -319,6 +329,13 @@ if [ "$NOTES" = yes ]; then
   THEN="${THEN}references/route-promote.md"
 fi
 
+# A repo that may not be written to is never set up or repaired, whatever its
+# state says. The facts go elsewhere, and so does the route.
+case "$WHERE" in
+  repo|project) ;;
+  *) ROUTE=references/where-to-write.md; THEN="" ;;
+esac
+
 # ----------------------------------------------------------------- output ----
 
 # row <n> <status> <details> <label>
@@ -382,7 +399,33 @@ if [ -n "$DRIFT_COLLECTIONS" ]; then
   printf '  covers: and symptom: are search keys — the words someone in trouble would type.\n'
 fi
 
+# ---------------------------------------------------------- where facts go ---
+
+printf '\nwhere facts go:\n'
+if [ "$HOME_DIR" = "$REPO" ]; then printf '  home         this folder\n'
+else printf '  home         %s\n' "$HOME_DIR"; fi
+case "$WHERE:$OWN" in
+  project:*)   printf '  this folder  a private project\n' ;;
+  *:ours)      printf '  this repo    ours (owner %s)\n' "$OWNER" ;;
+  *:theirs)    printf '  this repo    not ours (owner %s)\n' "$OWNER" ;;
+  *)           printf '  this folder  has no git remote\n' ;;
+esac
+case "$WHERE" in
+  repo)    printf '  write        facts about this repo: here\n' ;;
+  project) printf '  write        here\n' ;;
+  home)    printf '  write        nothing here; facts go to home\n' ;;
+  private) printf '  write        only in a private project under %s/tmp/projects/\n' "$TARGET" ;;
+  nowhere) printf '  write        nothing: not ours, and no home above it can take the facts\n' ;;
+esac
+if [ -z "$(owner_list)" ]; then
+  printf '  note         no owners are configured, so every repo with a remote counts as not ours.\n'
+  printf '               fix, once per machine: git config --global --add context.owner <owner>\n'
+fi
+printf '\nprivate projects under home (facts about a project go to the one that matches):\n'
+"$HERE/projects.sh" --repo "$HOME_DIR" | sed 's/^/  /'
+
 printf '\nroute:  %s\n' "$ROUTE"
 [ -n "$THEN" ] && printf 'then:   %s\n' "$THEN"
+[ "$WHERE" = home ] && printf 'then:   scan home with audit.sh --repo "%s"\n' "$TARGET"
 printf '\n'
 exit 0

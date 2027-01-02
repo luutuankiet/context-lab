@@ -1,0 +1,23 @@
+# Cases for find_home in cli/lib/peek.sh. Copy this file with the function.
+#
+# name | layout | start folder | expected home
+#
+# Every path is relative to an empty sandbox folder, and $HOME is its h folder.
+# layout: space separated; "a/b/" is a folder, "a/b" a file, "a->b" a symlink at
+# a pointing to the sandbox path b. Expected "-" means no home.
+
+highest beats nearest       | h/eng/AGENTS.md h/eng/sub/CLAUDE.md h/eng/sub/x/      | h/eng/sub/x            | h/eng
+gap between contracts       | h/eng/AGENTS.md h/eng/a/b/AGENTS.md                   | h/eng/a/b              | h/eng
+git boundary crossed        | h/eng/CLAUDE.md h/eng/.git/ h/eng/tmp/repos/clone/.git/ h/eng/tmp/repos/clone/dags/x/ | h/eng/tmp/repos/clone/dags/x | h/eng
+git worktree, .git is file  | h/eng/AGENTS.md h/eng/clone/.git/ h/eng/clone/wt/w1/.git h/eng/clone/wt/w1/src/ | h/eng/clone/wt/w1/src | h/eng
+standalone repo             | h/solo/.git/ h/solo/AGENTS.md h/solo/src/             | h/solo/src             | h/solo
+start folder is the home    | h/solo/CLAUDE.md                                      | h/solo                 | h/solo
+no contract anywhere        | h/bare/.git/ h/bare/src/                              | h/bare/src             | -
+$HOME contract ignored      | h/AGENTS.md h/bare/src/                               | h/bare/src             | -
+$HOME contract never wins   | h/CLAUDE.md h/solo/AGENTS.md                          | h/solo                 | h/solo
+start at $HOME              | h/AGENTS.md                                           | h                      | -
+above $HOME ignored         | AGENTS.md h/bare/                                     | h/bare                 | -
+outside $HOME               | o/eng/AGENTS.md o/eng/clone/.git/ o/eng/clone/src/    | o/eng/clone/src        | o/eng
+$HOME name as a prefix      | h2/AGENTS.md h2/src/                                  | h2/src                 | h2
+symlink resolved            | h/eng/AGENTS.md h/eng/clone/ h/link->h/eng/clone      | h/link                 | h/eng
+start folder missing        | h/eng/AGENTS.md                                       | h/eng/nope             | -
