@@ -68,7 +68,7 @@ run at wrap-up:
 ```mermaid
 flowchart LR
   T["tmp/YYYYMMDD/topic/"] --> S["envscan scan"]
-  S --> M["one menu, one approval"]
+  S --> M["sort every file,<br/>apply the leak rule"]
   M --> D["dehydrate to $KEY,<br/>scan the copy clean"]
   D --> C["commit evidence/ and pages"]
   C --> P["pre-push hook"]
@@ -81,8 +81,11 @@ flowchart LR
    `refuse` (credentials, regulated data, another client's material).
 2. Every copy goes through `envscan dehydrate`, so each known value becomes a bare
    `$KEY`, and the copy must scan clean before it is committed.
-3. You approve one menu listing every file, its handling and every value found;
-   nothing is written before that.
+3. The skill sorts the files and commits to its own `promote/<topic>` branch without
+   an approval menu, then reports every file, its handling and every value found. It
+   stops when a scan is not clean, and asks before it clears a folder, publishes or
+   opens an issue. In a public repo it first removes anything that could identify a
+   client, because a scan only knows the values in `.env`.
 4. The git `pre-push` hook (`envscan gate`) is the last net: it refuses a push that
    still carries a known value.
 5. The skill ends by handing off to `repo-context-audit`, so what the session

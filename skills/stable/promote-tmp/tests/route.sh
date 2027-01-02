@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end test of the promotion route in SKILL.md, on a synthetic topic folder
 # in a throwaway repo and a throwaway $HOME. The values in its `.env` are
-# invented. The test stands in for the operator twice: it approves the menu, and
-# it merges the promote branch locally so `status` can turn true. The skill
-# itself always stops at the menu.
+# invented. The test stands in for the operator once: it merges the promote branch
+# locally so `status` can turn true. The skill itself commits to that branch without
+# an approval menu, and never merges or pushes it.
 #
 #   ./tests/route.sh                     binary from ENVSCAN_BIN, PATH or ~/.local/bin
 #   ENVSCAN_BIN=/path/envscan ./tests/route.sh
@@ -125,14 +125,13 @@ else no "folder scan" "rc=$rc"; fi
 "$E" scan --json "$T/make_fixture.sh" "$T/notes.md" "$T/fixture.txt" >/dev/null 2>&1; rc=$?
 [ $rc -eq 1 ] && ok "judgement scan on named menu files runs (exit 1, leaks)" || no "judgement scan" "rc=$rc"
 
-# ---- Step 5: the operator approves the menu (this test stands in). Before
-# writing, step 2 is rerun; a file edited after the menu was drawn changes a
-# digest and the menu is drawn again.
+# ---- Step 5: nobody approves the menu. Before writing, step 2 is rerun; a file
+# edited after it was sorted changes a digest and is sorted again.
 printf '\nA late line.\n' >>"$T/notes.md"
 menu2=$(bash "$SCRIPTS/menu.sh" "$E" "$T")
 old=$(digest "$T/notes.md")
 new=$(printf '%s\n' "$menu2" | awk -F '	' -v p="$T/notes.md" '$5 == p {print $3}')
-[ -n "$old" ] && [ "$old" != "$new" ] && ok "a file edited after approval shows a new digest, so the menu re-renders" || no "re-render on change" "$old $new"
+[ -n "$old" ] && [ "$old" != "$new" ] && ok "a file edited after sorting shows a new digest, so its row is sorted again" || no "re-render on change" "$old $new"
 menu=$menu2
 
 # ---- Step 6: discard and refuse.
@@ -188,7 +187,13 @@ printf '# Demo\n\nThe fixture comes from `%s/make_fixture.sh`.\n' "$EV" >docs/de
 
 # ---- Step 9: commit named paths only.
 git add -- "$EV" docs/demo-latency.md docs/demo.md
-git commit -qm "Promote the demo topic folder"
+printf 'Promote the zorblaxcorp demo folder\n' >"$W/message"
+"$E" scan --no-ignore "$W/message" >/dev/null 2>&1; rc=$?
+[ $rc -eq 1 ] && ok "a commit message that holds a value does not scan clean" || no "dirty message scan" "rc=$rc"
+printf 'Promote the demo topic folder\n' >"$W/message"
+"$E" scan --no-ignore "$W/message" >/dev/null 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "the sanitized commit message scans clean" || no "clean message scan" "rc=$rc"
+git commit -qF "$W/message"
 SHA=$(git rev-parse HEAD)
 left=$(git ls-files --others --exclude-standard)
 [ -z "$left" ] && ! git ls-files | grep -q '^tmp/' && ok "commit holds the named paths, nothing from tmp/" || no "commit scope" "$left"

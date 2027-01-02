@@ -39,7 +39,7 @@ set +e
 rc=$?
 set -e
 if [ "$rc" -ne 0 ]; then
-  printf 'snapshot: %s is not clean (scan exit %s); rewrite it or take the row back to the menu\n' "$dest" "$rc" >&2
+  printf 'snapshot: %s is not clean (scan exit %s); rewrite it or sort the row again\n' "$dest" "$rc" >&2
   exit 1
 fi
 printf 'snapshot: %s clean\n' "$dest"
