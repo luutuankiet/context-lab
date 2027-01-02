@@ -16,7 +16,14 @@ set -uo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CHECK="$HERE/../scripts/topology-check.sh"
 AUDIT="$HERE/../scripts/audit.sh"
-FIX="$HERE/fixtures"
+
+# The fixtures run as copies outside this repository. In place they would inherit
+# its remote, and the route depends on whose repository a folder is in.
+W=$(mktemp -d "${TMPDIR:-/tmp}/audit-test.XXXXXX")
+trap 'rm -rf "$W"' EXIT
+W=$(cd "$W" && pwd -P)
+FIX="$W/fixtures"
+cp -R "$HERE/fixtures" "$FIX"
 
 pass=0
 fail=0
@@ -157,9 +164,6 @@ echo "======== projects.sh: private projects under tmp/projects/"
 
 PROJECTS="$HERE/../scripts/projects.sh"
 GEN="$HERE/../scripts/gen-docs-index.sh"
-W=$(mktemp -d "${TMPDIR:-/tmp}/projects-test.XXXXXX")
-trap 'rm -rf "$W"' EXIT
-W=$(cd "$W" && pwd -P)
 
 # A host repo that ignores tmp/, holding two projects with fixed file times.
 # Times are set with `touch -t`, so no assertion depends on today's date.
