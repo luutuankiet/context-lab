@@ -8,11 +8,11 @@ into a repo's committed context.
 ### Promotion
 
 **Promotion**:
-Moving what matters from a repo's working folders into its committed context, approved one menu at a time.
+Moving what matters from a repo's working folders into its committed context, written first and reported afterwards.
 _Avoid_: Sync, archive, migration
 
 **Menu**:
-The list of candidate files and proposed handling that the operator approves before anything is promoted.
+The list of candidate files and proposed handling that the agent works from, and reports once the work is done.
 _Avoid_: Plan, checklist
 
 **Topic folder**:
@@ -68,7 +68,7 @@ _Avoid_: AI mode, live scan
 A sensitive item that is a stable literal and so belongs in `.env`.
 
 **Rewrite**:
-A sensitive item that needs judgement, which the operator reviews in the menu. It never means turning a file into a page; that is a write-up.
+A sensitive item that needs judgement, which the agent rewords before anything is committed and names in the report. It never means turning a file into a page; that is a write-up.
 
 **Refuse**:
 A sensitive item that is never promoted: regulated or row-level data, credentials, or another client's material.

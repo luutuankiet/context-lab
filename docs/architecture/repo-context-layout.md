@@ -1,7 +1,7 @@
 ---
 title: How this repo holds its own context
 covers: where agent-facing context lives in this repo, what is always loaded, and how the generated index stays honest
-verified: 2026-11-10
+verified: 2027-01-02
 ---
 
 # How this repo holds its own context
@@ -92,12 +92,18 @@ request links them.
 The four places above hold published context. Work that is not final, such as
 client work in planning or a decision agreed only internally, goes in a private
 project: a plain folder at `tmp/projects/<slug>/`, ignored by git, with the same
-layout as a repo root built lazily. Why is
-[ADR 0019](../adr/0019-private-project-context-is-written-without-a-menu.md).
+layout as a repo root built lazily. It sits under the home folder, the highest parent
+folder with agent docs, so a session inside a nested clone uses the same projects. Why
+is [ADR 0019](../adr/0019-private-project-context-is-written-without-a-menu.md) for the
+folder, and [ADR 0020](../adr/0020-agents-write-docs-by-default-and-report-afterwards.md)
+for home, ownership and writing without asking first.
 
 | what | where, under `skills/stable/repo-context-audit/` |
 |---|---|
 | the procedure an agent follows | `references/route-private.md` |
+| where a fact goes, what counts as ours, and the leak rule | `references/where-to-write.md` |
+| finding the home folder | `scripts/find-home.sh` |
+| whether a repo is ours, and where facts about it go (`--where`) | `scripts/ownership.sh` |
 | listing, `--init`, `--reindex`, and the ignore guard | `scripts/projects.sh` |
 | the wrap-up block a project's `AGENTS.md` ends in | `templates/AGENTS-private-block.md` |
 | the scanner's blindness to projects | check 8 of `scripts/audit.sh`, the `! -path "$REPO/tmp/projects/*"` clause |
