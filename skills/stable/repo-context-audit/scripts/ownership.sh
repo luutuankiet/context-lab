@@ -2,17 +2,20 @@
 #
 # ownership.sh -- is this repository ours, and where may facts be written?
 #
-#   ownership.sh [DIR]          one line: ours|theirs|no-remote, then the owner
+#   ownership.sh [DIR]          one line: ours|theirs|no-remote, then host/owner
 #   ownership.sh --where [DIR]  one line: where facts about DIR go, then the path
 #
-# "Ours" means the remote's owner is listed in the git setting context.owner:
+# "Ours" means the remote's host and owner are listed in the git setting
+# context.owner, one entry per account, such as github.com/example-org:
 #
-#   git config --global --add context.owner <owner>
+#   git config --global --add context.owner <host>/<owner>
 #
-# The owner is the first path segment of the remote address, compared without
-# case. origin is used, or the only remote there is. The host is not compared,
-# because an ssh alias hides it. An owner that is not listed, or cannot be read,
-# is theirs, so an empty list makes every repository with a remote theirs.
+# The owner is the first path segment of the remote address. Host and owner are
+# compared without case; a user name and a port are dropped. origin is used, or
+# the only remote there is. The host is taken as written, so an ssh alias needs
+# an entry of its own. The same account name on another host is not ours.
+# Anything not listed, or that cannot be read, is theirs, so an empty list makes
+# every repository with a remote theirs. An entry with no host is ignored.
 #
 # --where answers with one of:
 #
@@ -30,31 +33,34 @@ set -euo pipefail
 # shellcheck source=find-home.sh
 . "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/find-home.sh"
 
-# owner_list -- the configured owners. Read from /, so that a repository's own
-# .git/config can never declare the repository ours.
+# owner_list -- the configured host/owner entries. Read from / and without an
+# inherited GIT_DIR, so that a repository's own .git/config can never declare the
+# repository ours.
 owner_list() {
-  git -C / config --get-all context.owner 2>/dev/null || true
+  (unset GIT_DIR GIT_COMMON_DIR
+   git -C / config --get-all context.owner 2>/dev/null | grep '^[^/][^/]*/.') || true
 }
 
-# remote_owner <url> -- the first path segment, or nothing for a local path.
+# remote_owner <url> -- host/owner, or nothing for a local path.
 remote_owner() {
-  local url="$1" path
+  local url="$1" host path
   case "$url" in
     file://*)   return 0 ;;
-    *://*)      path="${url#*://}"
-                case "$path" in */*) path="${path#*/}" ;; *) return 0 ;; esac ;;
+    *://*/*)    path="${url#*://}"; host="${path%%/*}"; path="${path#*/}"
+                host="${host##*@}"; host="${host%:*}" ;;
     /*|.*|\~*)  return 0 ;;
-    *:*)        path="${url#*:}" ;;
+    *://*)      return 0 ;;
+    *:*)        host="${url%%:*}"; path="${url#*:}"; host="${host##*@}" ;;
     *)          return 0 ;;
   esac
   while [ "${path#/}" != "$path" ]; do path="${path#/}"; done
   # An address with no slash left names a repository and no owner.
-  case "$path" in */*) printf '%s\n' "${path%%/*}" ;; esac
+  case "$path" in */*) [ -z "$host" ] || printf '%s/%s\n' "$host" "${path%%/*}" ;; esac
 }
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
-# ownership <dir> -- "ours <owner>", "theirs <owner>" or "no-remote -".
+# ownership <dir> -- "ours <host>/<owner>", "theirs <host>/<owner>" or "no-remote -".
 ownership() {
   local dir="$1" remotes name url owner line
   remotes="$(git -C "$dir" remote 2>/dev/null || true)"

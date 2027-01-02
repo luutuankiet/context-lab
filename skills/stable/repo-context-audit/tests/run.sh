@@ -300,5 +300,47 @@ out=$("$AUDIT" --repo "$H" 2>&1)
   && ok "while a notes folder elsewhere under tmp/ still counts" || no "check 8 stopped seeing tmp/notes"
 
 echo
+echo "======== ownership.sh: ours means a listed host/owner"
+
+OWNERSHIP="$HERE/../scripts/ownership.sh"
+
+# as_owner <entry> <command...> -- run with one context.owner entry and no other
+# git settings, so the result never depends on this machine.
+as_owner() {
+  local entry="$1"; shift
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=context.owner GIT_CONFIG_VALUE_0="$entry" "$@"
+}
+no_owner() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_COUNT=0 "$@"
+}
+
+R="$W/remote"
+mkdir -p "$R" && git -C "$R" init -q .
+git -C "$R" remote add origin placeholder
+
+# owned <entry> <url> <expected line>
+owned() {
+  local got
+  git -C "$R" remote set-url origin "$2"
+  got=$(as_owner "$1" "$OWNERSHIP" "$R" 2>&1)
+  [[ $got == "$3" ]] && ok "$2 with $1 -> $3" || no "$2 with $1: expected '$3', got '$got'"
+}
+
+E=github.com/example-org
+owned $E https://github.com/example-org/widgets.git        "ours github.com/example-org"
+owned $E https://user@GitHub.com:443/Example-Org/widgets   "ours GitHub.com/Example-Org"
+owned $E git@github.com:example-org/widgets.git            "ours github.com/example-org"
+owned $E ssh://git@github.com:22/example-org/widgets.git   "ours github.com/example-org"
+owned $E https://gitlab.example/example-org/widgets.git    "theirs gitlab.example/example-org"
+owned $E git@gitlab.example:example-org/widgets.git        "theirs gitlab.example/example-org"
+owned $E https://github.com/other/example-org/widgets.git  "theirs github.com/other"
+owned $E https://github.com@evil.example/example-org/w.git "theirs evil.example/example-org"
+owned $E git@work-alias:example-org/widgets.git            "theirs work-alias/example-org"
+owned work-alias/example-org git@work-alias:example-org/widgets.git "ours work-alias/example-org"
+owned example-org https://github.com/example-org/widgets.git "theirs github.com/example-org"
+owned $E /srv/git/example-org/widgets.git                  "theirs unknown"
+
+echo
 echo "======== $pass passed, $fail failed"
 [[ $fail -eq 0 ]]

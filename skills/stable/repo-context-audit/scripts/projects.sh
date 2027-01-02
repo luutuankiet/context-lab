@@ -71,7 +71,7 @@ OWN="$(ownership "$REPO")"; OWN="${OWN%% *}"
 
 if [ "$MODE" != list ] && [ "$OWN" = theirs ] && ! private_ready "$REPO"; then
   echo "$REPO is not ours and has no ignored tmp/projects/; nothing was written." >&2
-  echo "If it is ours: git config --global --add context.owner <owner>" >&2
+  echo "If it is ours: git config --global --add context.owner <host>/<owner>" >&2
   exit 1
 fi
 

@@ -419,7 +419,7 @@ case "$WHERE" in
 esac
 if [ -z "$(owner_list)" ]; then
   printf '  note         no owners are configured, so every repo with a remote counts as not ours.\n'
-  printf '               fix, once per machine: git config --global --add context.owner <owner>\n'
+  printf '               fix, once per machine: git config --global --add context.owner <host>/<owner>\n'
 fi
 printf '\nprivate projects under home (facts about a project go to the one that matches):\n'
 "$HERE/projects.sh" --repo "$HOME_DIR" | sed 's/^/  /'
