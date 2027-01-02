@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Regression tests for both scripts this skill ships that have behaviour worth
-# pinning: scripts/topology-check.sh and scripts/audit.sh.
+# Regression tests for the scripts this skill ships that have behaviour worth
+# pinning: topology-check.sh, audit.sh, projects.sh, ownership.sh, find-home.sh.
 #
 # The topology numbers below — 7 / 9 / 0 — were a claim in the build that script
 # was ported from, with no fixtures behind them. They are a test now.
@@ -22,6 +22,12 @@ AUDIT="$HERE/../scripts/audit.sh"
 W=$(mktemp -d "${TMPDIR:-/tmp}/audit-test.XXXXXX")
 trap 'rm -rf "$W"' EXIT
 W=$(cd "$W" && pwd -P)
+
+# No setting of this machine may reach a test, and no test may reach a setting.
+# $HOME is the sandbox itself, so the search for a home folder stops there too.
+export HOME="$W" GIT_CONFIG_GLOBAL="$W/.gitconfig" GIT_CONFIG_NOSYSTEM=1
+unset XDG_CONFIG_HOME GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
 FIX="$W/fixtures"
 cp -R "$HERE/fixtures" "$FIX"
 
@@ -344,6 +350,211 @@ owned $E git@work-alias:example-org/widgets.git            "theirs work-alias/ex
 owned work-alias/example-org git@work-alias:example-org/widgets.git "ours work-alias/example-org"
 owned example-org https://github.com/example-org/widgets.git "theirs github.com/example-org"
 owned $E /srv/git/example-org/widgets.git                  "theirs unknown"
+
+ORG=github.com/example-org
+OURS=https://github.com/example-org/widgets.git
+THEIRS=https://github.com/someone-else/gadgets.git
+
+git -C "$R" remote set-url origin "$OURS"
+git -C "$R" config context.owner "$ORG"
+got=$(cd "$R" && no_owner "$OWNERSHIP" 2>&1)
+[[ $got == "theirs $ORG" ]] \
+  && ok "a repo's own git config cannot declare it ours" || no "repo-local context.owner was believed: $got"
+
+echo
+echo "======== find-home.sh: the case table"
+
+# trim <text> -- without the spaces around it.
+trim() { sed 's/^ *//; s/ *$//' <<<"$1"; }
+
+# build <sandbox> <layout> -- make the entries described at the top of the table.
+build() {
+  local box="$1" entry
+  for entry in $2; do
+    case "$entry" in
+      *'->'*) mkdir -p "$box/$(dirname -- "${entry%%->*}")"
+              ln -s "$box/${entry#*->}" "$box/${entry%%->*}" ;;
+      */)     mkdir -p "$box/$entry" ;;
+      *)      mkdir -p "$box/$(dirname -- "$entry")"; : >"$box/$entry" ;;
+    esac
+  done
+}
+
+cases=0
+while IFS='|' read -r name layout start want; do
+  case "$name" in ''|'#'*) continue ;; esac
+  cases=$((cases + 1))
+  name=$(trim "$name"); start=$(trim "$start"); want=$(trim "$want")
+  box="$W/home-cases/$cases"
+  mkdir -p "$box/h"
+  build "$box" "$layout"
+  got=$(HOME="$box/h"; . "$HERE/../scripts/find-home.sh"; find_home "$box/$start") || got="-"
+  got="${got#"$box"/}"
+  [[ $got == "$want" ]] && ok "home: $name -> $want" || no "home: $name: expected '$want', got '$got'"
+done <"$HERE/home-cases.txt"
+[[ $cases -gt 0 ]] && ok "the table was read: $cases cases" || no "the case table held no cases"
+
+echo
+echo "======== audit.sh: where facts go"
+
+# A home folder that is no repository, with one private project. Clones go in it.
+ENG="$W/eng"
+mkdir -p "$ENG/tmp/projects/alpha" "$ENG/tmp/repos"
+printf '# Eng\n' >"$ENG/AGENTS.md"
+printf '# Alpha\n\nWidget study.\n' >"$ENG/tmp/projects/alpha/AGENTS.md"
+
+# clone <dir> <fixture> [url] -- a repository holding a copy of that fixture.
+clone() {
+  cp -R "$FIX/$2" "$1" && git -C "$1" init -q .
+  [[ -z ${3-} ]] || git -C "$1" remote add origin "$3"
+}
+
+# says <label> <output> <line>... -- every line is in the output, whole.
+says() {
+  local label="$1" out="$2" line missing=""; shift 2
+  for line in "$@"; do
+    grep -Fqx -- "$line" <<<"$out" || missing="$missing [$line]"
+  done
+  [[ -z $missing ]] && ok "$label" || no "$label: missing$missing in: $(sed -n '/^where facts go/,$p' <<<"$out")"
+}
+
+IS_OURS="  this repo    ours (owner $ORG)"
+NOT_OURS="  this repo    not ours (owner github.com/someone-else)"
+NO_REMOTE="  this folder  has no git remote"
+HERE_LINE="  write        facts about this repo: here"
+HOME_LINE="  write        nothing here; facts go to home"
+NOWHERE_LINE="  write        nothing: not ours, and no home above it can take the facts"
+AT_HOME="  home         $ENG"
+ELSEWHERE="route:  references/where-to-write.md"
+SCAN_HOME="then:   scan home with audit.sh --repo \"$ENG\""
+
+C="$ENG/tmp/repos"
+clone "$C/ours-docs"      wired "$OURS"
+clone "$C/ours-cold"      cold  "$OURS"
+clone "$C/theirs-docs"    wired "$THEIRS"
+clone "$C/theirs-cold"    cold  "$THEIRS"
+clone "$C/noremote-docs"  wired
+clone "$C/noremote-cold"  cold
+
+# scan <dir> -- run from inside the folder, the way a session would.
+scan() { (cd "$1" && as_owner "$ORG" "$AUDIT" --stale-days 100000 2>&1); }
+
+out=$(scan "$C/ours-docs/docs/adr")
+says "our repo with docs, from a subfolder: written here" "$out" \
+  "$AT_HOME" "$IS_OURS" "$HERE_LINE" "route:  references/route-wrapup.md"
+[[ $out == *"alpha "*"Widget study."* ]] \
+  && ok "and the private projects under home are listed" || no "home's project is not listed"
+[[ $out != *"no owners are configured"* ]] \
+  && ok "and no warning about owners" || no "warned although an owner is set"
+
+says "our repo with none: written here, and set up" "$(scan "$C/ours-cold")" \
+  "$AT_HOME" "$IS_OURS" "$HERE_LINE" "route:  references/route-setup.md"
+
+says "someone else's repo with docs: facts go to home" "$(scan "$C/theirs-docs")" \
+  "$AT_HOME" "$NOT_OURS" "$HOME_LINE" "$ELSEWHERE" "$SCAN_HOME"
+
+out=$(scan "$C/theirs-cold")
+says "someone else's repo with none: facts go to home" "$out" \
+  "$AT_HOME" "$NOT_OURS" "$HOME_LINE" "$ELSEWHERE" "$SCAN_HOME"
+[[ $out != *"route-setup.md"* ]] \
+  && ok "and it is never sent to setup" || no "someone else's cold repo was sent to setup"
+
+says "no remote, with docs: written here" "$(scan "$C/noremote-docs")" \
+  "$AT_HOME" "$NO_REMOTE" "$HERE_LINE" "route:  references/route-wrapup.md"
+says "no remote, without docs: facts go to home" "$(scan "$C/noremote-cold")" \
+  "$AT_HOME" "$NO_REMOTE" "$HOME_LINE" "$ELSEWHERE" "$SCAN_HOME"
+
+out=$(cd "$C/ours-docs" && no_owner "$AUDIT" --stale-days 100000 2>&1)
+says "no owner set: our own repo counts as not ours, and the fix is printed" "$out" \
+  "  this repo    not ours (owner $ORG)" "$HOME_LINE" "$ELSEWHERE" \
+  "  note         no owners are configured, so every repo with a remote counts as not ours." \
+  "               fix, once per machine: git config --global --add context.owner <host>/<owner>"
+
+# Home is itself someone else's repository, with a clone of a third party in it.
+V="$W/vendor"
+clone "$V" wired "$THEIRS"
+clone "$V/inner" cold https://github.com/third-party/inner.git
+says "home is someone else's, no tmp/projects/: nothing is written" "$(scan "$V")" \
+  "  home         this folder" "$NOT_OURS" "$NOWHERE_LINE" "$ELSEWHERE"
+mkdir -p "$V/tmp/projects/beta"
+says "the same when tmp/projects/ is there but not ignored" "$(scan "$V")" \
+  "$NOWHERE_LINE" "$ELSEWHERE"
+printf 'tmp/\n' >>"$V/.git/info/exclude"
+PRIVATE_LINE="  write        only in a private project under $V/tmp/projects/"
+says "once it is ignored: only in a private project there" "$(scan "$V")" \
+  "  home         this folder" "$NOT_OURS" "$PRIVATE_LINE" "$ELSEWHERE"
+says "and a clone inside that home gets the same answer" "$(scan "$V/inner")" \
+  "  home         $V" "$PRIVATE_LINE" "$ELSEWHERE"
+
+echo
+echo "======== audit.sh never runs or changes what is not ours"
+
+# Every script in the clone leaves a canary outside it when run.
+CANARY="$W/canary"
+clone "$C/trap" wired "$THEIRS"
+mkdir -p "$C/trap/scripts"
+for s in gen-docs-index.sh audit.sh projects.sh ownership.sh find-home.sh; do
+  printf '#!/bin/sh\necho "%s" >>"%s"\n' "$s" "$CANARY" >"$C/trap/scripts/$s"
+  chmod +x "$C/trap/scripts/$s"
+done
+
+# contents <dir> -- every path, and a checksum of every file.
+contents() { (cd "$1" && find . -print && find . -type f -exec cksum {} +) | LC_ALL=C sort; }
+
+# unchanged <label> <dir> -- scan it; same contents, and no modified time moved.
+unchanged() {
+  local before newer
+  find "$2" -exec touch -h -t 202001010000 {} +
+  before=$(contents "$2")
+  scan "$2" >/dev/null
+  newer=$(find "$2" -newer "$W/old-stamp")
+  [[ $before == "$(contents "$2")" && -z $newer ]] \
+    && ok "$1" || no "$1: changed: $newer"
+}
+touch -t 202001020000 "$W/old-stamp"
+
+unchanged "someone else's repo is left exactly as it was" "$C/trap"
+[[ ! -e $CANARY ]] \
+  && ok "and none of its scripts ran" || no "ran from someone else's repo: $(cat "$CANARY")"
+
+git -C "$C/trap" remote remove origin
+rm -f "$CANARY"; scan "$C/trap" >/dev/null
+[[ ! -e $CANARY ]] \
+  && ok "nor in a repo with no remote" || no "ran from a repo with no remote: $(cat "$CANARY")"
+
+# The control: the canary works, so its absence above means something.
+git -C "$C/trap" remote add origin "$OURS"
+rm -f "$CANARY"; scan "$C/trap" >/dev/null
+[[ -e $CANARY && $(cat "$CANARY") == gen-docs-index.sh ]] \
+  && ok "while in our repo its own index generator does run" || no "the canary never fires: the checks above prove nothing"
+
+echo
+echo "======== projects.sh defaults to home"
+
+mkdir -p "$C/theirs-docs/tmp/projects/stray"
+printf '# Stray\n' >"$C/theirs-docs/tmp/projects/stray/AGENTS.md"
+out=$(cd "$C/theirs-docs/docs" && as_owner "$ORG" "$PROJECTS" 2>&1)
+[[ $out == *"alpha "* && $out != *stray* ]] \
+  && ok "from inside a clone it lists home's projects, not the clone's" || no "default listing: $out"
+(cd "$C/theirs-docs/docs" && as_owner "$ORG" "$PROJECTS" --init gamma) >/dev/null 2>&1
+[[ -f $ENG/tmp/projects/gamma/AGENTS.md && ! -e $C/theirs-docs/tmp/projects/gamma ]] \
+  && ok "and --init creates the project under home" || no "--init did not use home"
+
+clone "$W/plain" cold
+mkdir -p "$W/plain/tmp/projects/solo" "$W/plain/docs"
+printf '# Solo\n' >"$W/plain/tmp/projects/solo/AGENTS.md"
+out=$(cd "$W/plain/docs" && no_owner "$PROJECTS" 2>&1)
+[[ $out == *"solo "* ]] \
+  && ok "with no home it falls back to the git repository" || no "fallback listing: $out"
+
+clone "$W/foreign" wired "$THEIRS"
+for args in "--init delta" "--reindex"; do
+  before=$(contents "$W/foreign")
+  # shellcheck disable=SC2086
+  out=$(cd "$W/foreign" && as_owner "$ORG" "$PROJECTS" $args 2>&1); rc=$?
+  [[ $rc -ne 0 && $out == *"nothing was written"* && $before == "$(contents "$W/foreign")" ]] \
+    && ok "$args refuses in a home that is not ours" || no "$args in someone else's home: rc=$rc $out"
+done
 
 echo
 echo "======== $pass passed, $fail failed"
