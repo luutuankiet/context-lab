@@ -88,12 +88,12 @@ repository is the human's, not yours.
 
 ## Report in this shape
 
-- **written** — each page, where it is, one clause on why it earned a page
-- **discarded** — what you did not carry over, and what caught it: one row per
+- **written**: each page, where it is, one clause on why it earned a page
+- **discarded**: what you did not carry over, and what caught it: one row per
   subdirectory with a file count, never a row per file
-- **held back** — facts the leak rule kept out of a public repo, and the private
+- **held back**: facts the leak rule kept out of a public repo, and the private
   project that has them
-- **waiting for you** — original notes ready to delete, issues ready to open, and
+- **waiting for you**: original notes ready to delete, issues ready to open, and
   facts whose place is ambiguous
 - **left alone** — anything you could not verify, said plainly rather than
   written up on a guess

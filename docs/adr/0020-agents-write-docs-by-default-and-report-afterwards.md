@@ -18,7 +18,7 @@ Supersedes the approval menu wherever an earlier record requires one:
 Every mode of `repo-context-audit`, and `promote-tmp`, writes without an approval menu
 and then reports what went where. The operator was approving about 99% of menus, and
 these are docs for agents, in git, easy to correct. The menu cost a stop in every
-session and caught almost nothing.
+session for a list that was nearly always approved as shown.
 
 Three things still ask:
 
@@ -67,7 +67,7 @@ one client, is caught by the agent's own reading or not at all.
 ## Considered options
 
 - **Keep the menu for public repos only.** Rejected: it keeps the stop in the repos
-  used most, for a list that was approved unread.
+  used most, for a list that was nearly always approved as shown.
 - **Write only where docs already exist.** Rejected: our own repos without docs would
   never get any, and a client's repo that has an `AGENTS.md` would be written to.
 - **Match the owner name alone, without the host.** Rejected: the same account name on
