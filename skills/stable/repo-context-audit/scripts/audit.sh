@@ -424,6 +424,12 @@ fi
 printf '\nprivate projects under home (facts about a project go to the one that matches):\n'
 "$HERE/projects.sh" --repo "$HOME_DIR" | sed 's/^/  /'
 
+# ---------------------------------------------------------- old tmp/ content ---
+
+OLD_TMP="$("$HERE/old-tmp.sh" --repo "$REPO" --summary 2>/dev/null)" \
+  || OLD_TMP="old tmp/ content: the check failed, so this is unknown; run scripts/old-tmp.sh --repo \"$REPO\""
+[ -z "$OLD_TMP" ] || printf '\n%s\n' "$OLD_TMP"
+
 printf '\nroute:  %s\n' "$ROUTE"
 [ -n "$THEN" ] && printf 'then:   %s\n' "$THEN"
 [ "$WHERE" = home ] && printf 'then:   scan home with audit.sh --repo "%s"\n' "$TARGET"

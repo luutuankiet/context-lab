@@ -76,6 +76,13 @@ take the facts, `then:` gives the command that scans home.
 
 In a repo that is not ours the scanner runs none of that repo's code.
 
+## Old tmp/ content
+
+Two lines, printed only when the gitignored `tmp/` of this repo or its home holds
+something old, or could not be checked. They change no state, flag or route.
+[route-cleanup.md](route-cleanup.md) says what to do; `scripts/old-tmp.sh` prints the
+full list.
+
 ## The frontmatter block
 
 When check 6 or 7 fails, the scanner prints the frontmatter keys **for the

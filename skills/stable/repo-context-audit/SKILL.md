@@ -40,6 +40,10 @@ that is not ready to publish goes in `tmp/projects/<slug>/`, by
 [references/route-private.md](references/route-private.md). The scanner never
 routes there.
 
+**Cleaning up `tmp/` is also on request.** When the scan prints `old tmp/ content`,
+suggest it and follow [references/route-cleanup.md](references/route-cleanup.md) if
+the user agrees.
+
 ## The two flags are orthogonal to state
 
 They are not a progress bar and they never change the state. A cold repository
@@ -57,7 +61,7 @@ the material, write the pages, and say afterwards what went where.
 
 - **It is ambiguous which place a fact belongs**: no project fits, or several do.
   Write everything else first.
-- **Before deleting original notes**, or a clone that holds unpushed work.
+- **Before deleting original notes, old `tmp/` content, or any clone.**
 - **Before opening a GitHub issue.** Draft them all, then ask once.
 
 **Apply the leak rule before anything is written to a public repo**: carefully remove
@@ -80,6 +84,7 @@ repository is the human's, not yours.
 | [references/route-repair.md](references/route-repair.md) | the drift flag is set |
 | [references/route-wrapup.md](references/route-wrapup.md) | wired, no flags |
 | [references/route-private.md](references/route-private.md) | asked to keep context that is not ready to publish, or working in `tmp/projects/` |
+| [references/route-cleanup.md](references/route-cleanup.md) | the scan reports old `tmp/` content, or asked to clean up `tmp/` |
 | [references/page-formats.md](references/page-formats.md) | any route that writes a page |
 | [references/sort-and-ladder.md](references/sort-and-ladder.md) | setup, promote, wrapup |
 | [references/topology-check.md](references/topology-check.md) | the second gate of promote only |

@@ -97,6 +97,10 @@ may_scan() {
   # --no-index: otherwise one tracked file makes git call tmp/ not ignored.
   git -C "$root" check-ignore --no-index -q -- tmp/ 2>/dev/null || code=$?
   [ "$code" = 1 ] && { WHY="git does not ignore tmp/, so it is not working notes"; return 1; }
+  # Without a repository nothing is gitignored, which is an answer, not a failure.
+  d="$root"
+  while [ -n "$d" ] && [ ! -e "$d/.git" ]; do d="${d%/*}"; done
+  [ -n "$d" ] || { WHY="not in a git repository, so tmp/ is not gitignored"; return 1; }
   SILENT=no
   [ "$code" = 0 ] || { WHY="git could not say whether tmp/ is ignored"; return 1; }
   if [ ! -r "$root/tmp" ] || [ ! -x "$root/tmp" ]; then WHY="tmp/ could not be read"; return 1; fi
@@ -107,8 +111,9 @@ may_scan() {
 # entries -- every entry of ./tmp, then the folders that could not be read. find
 # follows no symlink and stays on one disk.
 entries() {
-  find tmp -xdev -path "$PROJECTS" -prune -o -exec stat "$STAT" "$FORMAT" {} + 2>"$WORK/errors" || :
-  [ -s "$WORK/errors" ] || return 0
+  local code=0
+  find tmp -xdev -path "$PROJECTS" -prune -o -exec stat "$STAT" "$FORMAT" {} + 2>"$WORK/errors" || code=$?
+  [ "$code" != 0 ] || [ -s "$WORK/errors" ] || return 0
   # The messages quote names in ways that differ by system, so ask again.
   # shellcheck disable=SC2016
   find tmp -xdev -path "$PROJECTS" -prune -o -type d -exec sh -c '
@@ -127,7 +132,7 @@ classify() {
         ".pytest_cache .mypy_cache .ruff_cache .uv-cache .npm .pnpm-store .parcel-cache .turbo " \
         ".next .gradle .terraform dbt_packages", w, " ")
       for (i = 1; i <= n; i++) rebuildable[w[i]] = 1
-      while ((getline line < tracked_list) > 0) if (line != "") tracked[tolower(line)] = 1
+      while ((getline line < tracked_list) > 0) if (line != "") { tracked[tolower(line)] = 1; any_tracked = 1 }
     }
 
     function up(p)   { return match(p, /\/[^\/]*$/) ? substr(p, 1, RSTART - 1) : "" }
@@ -171,18 +176,24 @@ classify() {
       printf "OLD\t%.0f\t%d\t%d\t%s\t%s\n", sum[p], age(topic_last[t]), files[p], show(p), what
     }
 
-    /^@! / { p = substr($0, 4); unread[p] = "could not be read"; next }
-    /^@\?/ { print "UNREAD", "tmp", "some entries could not be read or changed during the scan"; next }
+    $1 == "@!" { p = substr($0, 4); unread[p] = "could not be read"; next }
+    $1 == "@?" { print "UNREAD", "tmp", "some entries could not be read or changed during the scan"; next }
 
     # The rest of a name that holds a line break.
-    !/^@@ / { if (topic != "") { broken_name[topic] = 1; mark_above(path, part_unread) }; next }
+    $1 != "@@" { if (topic != "") { broken_name[topic] = 1; mark_above(path, part_unread) }; next }
 
     {
-      match($0, /^@@ [^ ]+ [^ ]+ [^ ]+ [^ ]+ [^ ]+ [^ ]+ [^ ]+ /)
-      path = substr($0, RLENGTH + 1)
+      path = substr($0, length($1 $2 $3 $4 $5 $6 $7 $8) + 9)
       is_dir = substr($8, 1, 1) == "d"
-      parent = up(path); name = substr(path, length(parent) + 2); low = tolower(name)
-      topic = topic_of(path, is_dir)
+      # Most lines share the folder of the line before, and splitting is slow.
+      name = substr(path, skip + 1)
+      if (!skip || substr(path, 1, skip) != parent "/" || index(name, "/")) {
+        parent = up(path); skip = length(parent) + 1; name = substr(path, skip + 1)
+        if (parent == "") { skip = 0; name = path }
+        parent_topic = topic_of(parent, 1)
+      }
+      low = tolower(name)
+      topic = parent_topic != "" ? parent_topic : topic_of(path, is_dir)
 
       # Extracting or moving a file in keeps its old date; ctime shows when it
       # arrived. A folder or a hard link also gets a new ctime for other reasons.
@@ -208,7 +219,7 @@ classify() {
       if (is_dir) next
 
       dir_bytes[dir] += $6; dir_files[dir]++
-      if (tolower(path) in tracked) { mark_above(path, tracked_in); next }
+      if (any_tracked && (tolower(path) in tracked)) { mark_above(path, tracked_in); next }
       if ($8 !~ /^[-l]/) next   # a socket or a pipe: something may be using it
       if ($6 >= BIG) { big[path] = $6; big_dir[path] = dir }
       else { small[dir] += $6; small_files[dir]++ }
@@ -377,14 +388,18 @@ scan() {
   local root="$1" tag bytes age a b c path
   local old=0 old_bytes=0 old_rest=0 clones=0 clone_bytes=0 clone_rest=0 kept=0 kept_bytes=0 unread=0
   local unsaved=0 unknown=0 unsaved_rest=0
-  if ! may_scan "$root"; then
+  # Tested here and not left to set -e, which is off when the caller uses ||.
+  if may_scan "$root"; then
+    SILENT=no
+    cd -- "$root" && entries | classify | sort -t "$(printf '\t')" -k1,1 -k2,2nr -k5,5 >"$WORK/records" \
+      || WHY="the scan failed, so old content here is unknown"
+  fi
+  if [ -n "$WHY" ] || [ ! -d "$root/tmp" ]; then
     [ -n "$WHY" ] || return 0
     [ "$SILENT" = yes ] || ALL_UNREAD=$((ALL_UNREAD + 1))
     [ "$SUMMARY" = yes ] || printf '\n==> old tmp/ content  %s\nnot scanned: %s\n' "$root" "$WHY"
     return 0
   fi
-  cd -- "$root"
-  entries | classify | sort -t "$(printf '\t')" -k1,1 -k2,2nr -k5,5 >"$WORK/records"
 
   : >"$WORK/old"; : >"$WORK/clones"; : >"$WORK/unread-list"
   while IFS="$(printf '\t')" read -r tag bytes age a b c path; do
@@ -452,7 +467,7 @@ if [ "$SUMMARY" = yes ] && [ $((ALL_OLD + ALL_CLONES + ALL_UNREAD)) -gt 0 ]; the
   printf 'old tmp/ content: %s item%s (%s), %s idle clone%s or worktree%s (%s)' \
     "$ALL_OLD" "$(plural "$ALL_OLD")" "$(human "$ALL_OLD_BYTES")" \
     "$ALL_CLONES" "$(plural "$ALL_CLONES")" "$(plural "$ALL_CLONES")" "$(human "$ALL_CLONE_BYTES")"
-  [ "$ALL_UNREAD" = 0 ] || printf ', %s place%s could not be read' "$ALL_UNREAD" "$(plural "$ALL_UNREAD")"
+  [ "$ALL_UNREAD" = 0 ] || printf ', %s place%s could not be checked' "$ALL_UNREAD" "$(plural "$ALL_UNREAD")"
   printf '\n  suggest a cleanup: references/route-cleanup.md, list with scripts/old-tmp.sh --repo "%s"\n' "$REPO"
 fi
 exit 0
